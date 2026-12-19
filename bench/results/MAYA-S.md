@@ -5,7 +5,7 @@
 ## Distribution match on held-out text
 
 The FP8 model's top-64 log-probabilities on 8 held-out sequences never used for calibration (7,672 positions) against
-Maya-S through the engine's one-token decode path (Maya's scoring tools). KL is KL(FP8 || Maya-S) over the top
+Maya-S through the engine's one-token decode path (its scoring tools). KL is KL(FP8 || Maya-S) over the top
 64 plus one bucket for the rest.
 
 | Text | KL | Same top token |
@@ -37,12 +37,12 @@ Maya-S through the engine's one-token decode path (Maya's scoring tools). KL is 
 | PIQA (acc norm) | 87.0 | 86.2 | 99.1% |
 | **Average** | **82.5** | **80.8** | **97.9%** |
 
-400 questions per task, the same questions for both models, scored the way lm-evaluation-harness scores them (the answer with the highest log-likelihood; length-normalized where the choices differ in length) - the FP8 model run layer by layer in PyTorch, Maya-S through Project Maya's engine (Maya's scoring tools).
+400 questions per task, the same questions for both models, scored the way lm-evaluation-harness scores them (the answer with the highest log-likelihood; length-normalized where the choices differ in length) - the FP8 model run layer by layer in PyTorch, Maya-S through the engine's scoring tools.
 
 ## Long answers and long context
 
-Maya's loop test (a three.js scene, a canvas animation, an explanation, a study plan in Portuguese, a
-proof; temperature 1.0 and greedy, 6,000-14,000 new tokens) and Maya's long-context test (a fact at the
+The loop test (a three.js scene, a canvas animation, an explanation, a study plan in Portuguese, a
+proof; temperature 1.0 and greedy, 6,000-14,000 new tokens) and the long-context test (a fact at the
 start of an 8K, 16K and 30K-token context, asked about at the end), run on the Maya-S line with the same quant of the
 experts: no loop in 14 long answers, and the fact found at every size.
 

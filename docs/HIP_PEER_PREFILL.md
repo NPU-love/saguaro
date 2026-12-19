@@ -45,7 +45,7 @@ Current-base full-model startup checks passed in auto, disabled, explicit AR2=1,
 
 Earlier full-model tests on our experimental EXL3 stack measured **9.2332% lower warm 2048-token prefill latency**, with a 95% interval of 8.9991–9.4673% across six balanced blocks/24 trials. Median latency was 7456.793 ms with host transport versus 6758.643 ms with peer transport. Cold results were inconclusive and no decode speedup was established. Scratch stayed allocated in both arms, keeping expert placement fixed; cold/warm/repeated logits and 80 greedy tokens matched independent references exactly.
 
-Those tests used an older experimental engine with additional scalar EXL3, host-packing, predecode, copy-wait and transfer-pruning changes. They are evidence for this technique, **not a current-upstream end-to-end measurement**. Source and raw results are recorded in [fork PR #15](https://github.com/LostVector/project-maya/pull/15), with timeout diagnostics and the steady-clock fix in [#35](https://github.com/LostVector/project-maya/pull/35) and [#38](https://github.com/LostVector/project-maya/pull/38). Current-base end-to-end performance, cancellation/reuse and model-level failure-injection checks remain separate validation work.
+Those tests used an older experimental engine with additional scalar EXL3, host-packing, predecode, copy-wait and transfer-pruning changes. They are evidence for this technique, **not a current-upstream end-to-end measurement**. Source and raw results are recorded in upstream PR #15, with timeout diagnostics and the steady-clock fix in PRs #35 and #38. Current-base end-to-end performance, cancellation/reuse and model-level failure-injection checks remain separate validation work.
 
 ## NVIDIA (CUDA)
 

@@ -1,7 +1,7 @@
 # Maya-M - results
 
-Maya-M (116 GB, `Maya-M/` on [Hugging Face](https://huggingface.co/peasantsmith/GLM-5.3-Flash-Maya-GGUF)) is Project
-Maya's larger quant of GLM-5.3-Flash, made from Z.ai's FP8 release.
+Maya-M (116 GB, `Maya-M/` on [Hugging Face](https://huggingface.co/peasantsmith/GLM-5.3-Flash-Maya-GGUF)) is the
+larger quant of GLM-5.3-Flash, made from Z.ai's FP8 release.
 
 ## Against the FP8 model, token by token
 
@@ -30,5 +30,5 @@ token by token (above) Maya-M is clearly closer to the FP8 model.
 
 The same 400 questions per task for every model, scored the way lm-evaluation-harness scores them (the answer with
 the highest log-likelihood; length-normalized where the choices differ in length) - the FP8 model run layer by layer
-in PyTorch, Maya-M through Project Maya's engine (Maya's scoring tools). Maya-S on the same questions:
+in PyTorch, Maya-M through the engine's scoring tools. Maya-S on the same questions:
 [MAYA-S.md](MAYA-S.md).

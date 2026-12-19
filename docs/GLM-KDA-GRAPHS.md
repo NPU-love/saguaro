@@ -1,7 +1,7 @@
 # KDA layer graphs (GLM-5.3-Flash decode)
 
 `SAGUARO_GLM_KDA_GRAPH` captures the recurrent layers of GLM-5.3-Flash's decode as
-CUDA graphs and replays them token after token. Since upstream Maya v1.1.72 (taken
+CUDA graphs and replays them token after token. Since upstream v1.1.72 (taken
 here with v1.1.75) it is on by default in NVIDIA builds (`0` turns it off; AMD builds
 keep direct launches unless it is `1`; `SAGUARO_GLM_DEFER_CPU` keeps direct launches).
 The DSA layers' attention stays direct, and their FFN side is captured too when

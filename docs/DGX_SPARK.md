@@ -166,7 +166,7 @@ setup installs drafts with DFlash2, which takes the decode to 21.1 tokens/s
 ([Drafting and several requests](#drafting-dflash2-and-several-requests-at-once)):
 
 ```
-Project Maya v1.1.26 benchmark, 2026-10-24 11:36
+v1.1.26 benchmark, 2026-10-24 11:36
 GPUs: NVIDIA GB10 120 GB; RAM 120 GB; CPU ARM (CPU part 0xd87)
 setup: maya-maya-s-v2-iq2_xxs.json, context 131072, GPUs [0]
 decode (writing the answer): mean 16.8 tokens/s over 3 answers of 256 tokens (greedy, thinking off)
@@ -183,8 +183,8 @@ glm stat: decode 59.34 ms/tok (16.85 tok/s) | vram hit 99.97% | ram fetches 0.00
 Every expert sits in the pool (12 096 of 12 096), so a token needs no disk and no RAM: the experts are read into the
 pool at 8.7 GB/s at the start (86 GB in 10 s), and the decode is bound by the kernels.
 
-These numbers reproduce the earlier DGX Spark row in the [speed table](BENCHMARKS.md#how-fast-is-it) (16.5 tokens/s, ~730 tokens/s on a 6K
-prompt, reported by @ericoh88 on v1.1.15); the row above it is this build, at 21.1 tokens/s with the drafter.
+These numbers reproduce an earlier release's measurement on this machine (16.5 tokens/s, ~730 tokens/s on a 6K
+prompt); with the drafter this build reaches 21.1 tokens/s.
 
 ## Drafting (DFlash2) and several requests at once
 

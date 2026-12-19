@@ -1,6 +1,6 @@
 # Shared AMD backport audit
 
-Compared Maya v1.0.4 (`70e0746`) plus this branch's GLM HIP port with Strata
+Compared v1.0.4 (`70e0746`) plus this branch's GLM HIP port with Strata
 [`d5ea713`](https://github.com/Niko1221/Strata/tree/d5ea7133741e67743c0e886bb426c0ce8d69cf6c).
 The publication fixes below were merged in v1.0.7 (#2). Broader backend
 updates require their own GLM validation.
