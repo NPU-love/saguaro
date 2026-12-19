@@ -319,6 +319,19 @@ try:
 except ValueError:
     ADMIT_SHORT_FIRST = 0
 ADMIT_MAX_WAIT_S = _timeout_env("SAGUARO_ADMIT_MAX_WAIT_S", 30.0) or 0.0
+# P4 (SAGUARO_PRIORITY_READS; serve/server.py's priority_reads_on is the server's copy - the same name and words,
+# read at decision time so a test can flip it per run, and the engine process gets the same name through the
+# inherited environment).  On: this driver's read queue orders its waiters by the request's queue level (a high
+# request's read goes first), a lower-priority read gives way - BYIELD, keeping what it read - when a high request
+# arrives for the lines, and a high read never gives way.  Off (the default): the reads schedule exactly as before;
+# the flag is the whole feature's opt-in.
+PRIO_LOW, PRIO_NORMAL, PRIO_HIGH = 0, 1, 2      # (matching serve/server.py's PRIORITY_LOW / PRIORITY_NORMAL / PRIORITY_HIGH)
+
+
+def priority_reads_on() -> bool:
+    """SAGUARO_PRIORITY_READS on (the driver's copy of serve/server.py's priority_reads_on: this driver runs in the
+    server's own process, and the engine child reads the same name itself)."""
+    return str(os.environ.get("SAGUARO_PRIORITY_READS") or "").strip().lower() in ("1", "on", "true", "yes")
 STALL_CPU_EPS_S = 0.5       # CPU seconds the engine may use in the whole stall window and still count as frozen
 STALL_IO_EPS_B = 1 << 20    # bytes read or written in that window
 def engine_frozen(base: tuple[float, int], now: tuple[float, int]) -> bool:
@@ -1368,7 +1381,9 @@ class StrataEngine:
             self.room_elders: set = set()               # the elders (their cancels), waiting for room
             self.room_blocked = 0                       # ... of the control-line waiters, those an elder holds back
             self.admitting = 0                          # #1603: ... and those that gave the lines back to wait for a slot
-            self.wait_lens: list[list[int]] = []        # ... their prompt lengths (a long read gives way to short ones)
+            self.wait_lens: list[list[int]] = []        # ... their prompt lengths (a long read gives way to short
+            #  ones) and, at index 5, their queue level (P4, SAGUARO_PRIORITY_READS: a high read goes first and a
+            #  lower read gives way to a waiting high one)
             self.ctl_epoch = 0                          # how often the control lines were taken
             self.ctl = threading.Lock()                 # one admission or solo request on the control lines at a time
             # P5 item 4 (SCHED-8): when the last rank >= 1 request ended (monotonic) - the rank-0 idle rule's
@@ -2498,15 +2513,20 @@ class StrataEngine:
 
     YIELDS_MAX = 2   # #656: how often one request's prompt read gives way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False, rank=None):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, new: bool = False, rank=None,
+                      prio=None):
         """Waits for the control lines (one prompt read at a time), yielding None heartbeats; False when cancelled.
         `after_epoch`: a request whose read gave way lets the requests waiting then go first.
         `new`: the request's first admission (SAGUARO_ADMIT_SHORT_FIRST orders only these).
         `rank` (P5 item 4, SCHED-5/8): the request's rank 0-9 or None (the default 5) - the waiters order by
-        their EFFECTIVE rank when any carries one other than the default, and rank 0 waits for idle time."""
-        entry = [plen, time.monotonic(), new, cancel, rank]   # (length, arrival, ordered: SAGUARO_ADMIT_SHORT_FIRST,
-                                                        #  whose request: the room-wait bound's elders, the
-                                                        #  request's rank: the admission order's key)
+        their EFFECTIVE rank when any carries one other than the default, and rank 0 waits for idle time.
+        `prio` (P4, SAGUARO_PRIORITY_READS): the request's queue level (PRIO_LOW..PRIO_HIGH, or None = none named) -
+        with the flag on the waiters order by it (a high request's read goes first) and a lower read in flight gives
+        way when a high one arrives for the lines (generate_batched's ask)."""
+        entry = [plen, time.monotonic(), new, cancel, rank,
+                 prio]   # (length, arrival, ordered: SAGUARO_ADMIT_SHORT_FIRST, whose request: the room-wait
+                         #  bound's elders, the request's rank: the admission order's key, the request's queue
+                         #  level: P4's admission order and give-way)
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -2530,7 +2550,7 @@ class StrataEngine:
                         behind = now_behind
                     turn = (not behind
                             and (after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1))
-                    if turn and new and (ADMIT_SHORT_FIRST > 0 or self._rank_ordering()):
+                    if turn and new and (ADMIT_SHORT_FIRST > 0 or self._rank_ordering() or self._prio_ordering()):
                         turn = self._admit_next() is entry
                     if turn and rank == ranks.RANK_MIN:
                         # SCHED-8: rank 0 runs in idle time only - admitted when no rank >= 1 request is active
@@ -2542,7 +2562,7 @@ class StrataEngine:
                             any(self.slot_busy), time.monotonic() - self._last_rank_end)
                 left = deadline - time.monotonic() if deadline is not None else 0.5
                 if turn and left > 0 and self.ctl.acquire(timeout=min(0.5, left)):
-                    if new and (ADMIT_SHORT_FIRST > 0 or self._rank_ordering()):
+                    if new and (ADMIT_SHORT_FIRST > 0 or self._rank_ordering() or self._prio_ordering()):
                         with self.slot_cv:              # a higher-ranked one came while this one waited in acquire()
                             first = self._admit_next() is entry
                         if not first:
@@ -2600,19 +2620,39 @@ class StrataEngine:
         with self.slot_cv:
             return ranks.ordering_active([(e[4] if len(e) > 4 else None) for e in self.wait_lens])
 
+    def _prio_ordering(self):
+        """P4 (SAGUARO_PRIORITY_READS): whether the queue-level ordering is in play for the current waiters - the
+        flag on and some waiter carries a level.  The lock is taken here (the callers hold slot_cv or not; slot_cv
+        is a Condition over an RLock, so nesting is safe).  Off, or the flag on but no request named a level: the
+        plain order stands - the feature is neutral when the flag is off, and when it is on but every waiter is a
+        caller that named no level."""
+        with self.slot_cv:
+            if not priority_reads_on():
+                return False
+            return any(len(e) > 5 and e[5] is not None for e in self.wait_lens)
+
     def _admit_next(self):
         """Who takes the control lines next (the caller holds slot_cv).  P5 item 4 (SCHED-5, D-032): when some
         waiter carries an explicit rank other than the default 5, the highest EFFECTIVE rank first - aged +1 per
         60 s of waiting, capped at base + 3 and at 9, rank 0 never ages - FIFO within a rank; admission order
-        only, a request once admitted is at its BASE rank.  Otherwise SAGUARO_ADMIT_SHORT_FIRST=<tokens>: the new
+        only, a request once admitted is at its BASE rank.  Next, P4 (SAGUARO_PRIORITY_READS, when some waiter
+        carries a queue level): the highest level first, FIFO inside one level - a high request's read goes before
+        the normals and lows waiting behind it.  Otherwise SAGUARO_ADMIT_SHORT_FIRST=<tokens>: the new
         request whose prompt is at most that long (it reads little) before a longer one, in arrival order within
         each; a longer one that has waited SAGUARO_ADMIT_MAX_WAIT_S counts as short (it is never held back for
-        good).  Off (unset or 0) and no ranks in play: whoever gets the lock first, as before.  Only the order
-        changes, never what is read."""
+        good).  Off (unset or 0) and no ranks or levels in play: whoever gets the lock first, as before.  Only the
+        order changes, never what is read.  New waiters only, as SAGUARO_ADMIT_SHORT_FIRST's: a resumed read's
+        place is the epoch's (`after_epoch` - the requests waiting when it gave way go first), and the level order
+        never demotes a high read."""
         now = time.monotonic()
         if ranks.ordering_active([(e[4] if len(e) > 4 else None) for e in self.wait_lens]):
             return min(self.wait_lens,
                        key=lambda e: (-ranks.effective_rank(e[4] if len(e) > 4 else None, now - e[1]), e[1]))
+        if priority_reads_on() and any(len(e) > 5 and e[5] is not None for e in self.wait_lens):
+            ordered = [e for e in self.wait_lens if len(e) > 2 and e[2]]
+            if not ordered:
+                return None
+            return min(ordered, key=lambda e: (-(e[5] if len(e) > 5 and e[5] is not None else PRIO_NORMAL), e[1]))
         ordered = [e for e in self.wait_lens if len(e) > 2 and e[2]]
         if not ordered:
             return None
@@ -2626,6 +2666,16 @@ class StrataEngine:
             def going_on(e):
                 return not (self.room_elders and len(e) > 3 and e[3] not in self.room_elders)
             return any(e[0] * 2 <= plen for e in self.wait_lens if going_on(e))
+
+    def _high_waiting(self) -> bool:
+        """P4 (SAGUARO_PRIORITY_READS): a high-priority request waits for the control lines (and is not held back
+        by a room elder for one - it cannot go on anyway, as #656's rule): the arrival that makes a lower-priority
+        read in flight give way at its next chunk boundary, keeping what it read (the brief: paused, keeping what
+        it read, when a high request arrives)."""
+        with self.slot_cv:
+            def going_on(e):
+                return not (self.room_elders and len(e) > 3 and e[3] not in self.room_elders)
+            return any(len(e) > 5 and e[5] == PRIO_HIGH and going_on(e) for e in self.wait_lens)
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None):
         """--batch.  Every request goes to a slot from its first token (PLAN-solo-mode-flag): a BGEN that names no
@@ -2654,11 +2704,15 @@ class StrataEngine:
         if not (isinstance(rank, int) and not isinstance(rank, bool)             #  request's rank, or None
                and ranks.RANK_MIN <= rank <= ranks.RANK_MAX):                    #  = the default 5)
             rank = None
+        prio = sampling.get("_priority") if isinstance(sampling, dict) else None   # (P4: the request's queue level -
+        if not (isinstance(prio, int) and not isinstance(prio, bool)              #  what Service.check_request
+                and PRIO_LOW <= prio <= PRIO_HIGH):                               #  resolved; None = none named)
+            prio = None
         out: list[int] = []
         pending: list[int] = []
         prompt, left = list(ids), int(max_new)
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
-        ok = yield from self._take_control(cancel, len(prompt), new=True, rank=rank)
+        ok = yield from self._take_control(cancel, len(prompt), new=True, rank=rank, prio=prio)
         if not ok:
             return
         holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2684,7 +2738,7 @@ class StrataEngine:
                           # admission a slot could not hold waits for room and tries a slot again (PLAN-solo-loop-removal
                           # step 4: the main context's solo leg is gone with the engine's decode loop)
                 if not holding:
-                    ok = yield from self._take_control(cancel, len(prompt), rank=rank)
+                    ok = yield from self._take_control(cancel, len(prompt), rank=rank, prio=prio)
                     if not ok:
                         return
                     holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2739,7 +2793,7 @@ class StrataEngine:
                             if cancel.is_set():
                                 return
                             if not holding:
-                                ok = yield from self._take_control(cancel, len(prompt), rank=rank)
+                                ok = yield from self._take_control(cancel, len(prompt), rank=rank, prio=prio)
                                 if not ok:
                                     return
                                 holding, born = True, self.gen
@@ -2751,7 +2805,8 @@ class StrataEngine:
                         holding = False
                         with self.slot_cv:
                             epoch = self.ctl_epoch
-                        ok = yield from self._take_control(cancel, len(prompt), after_epoch=epoch, rank=rank)
+                        ok = yield from self._take_control(cancel, len(prompt), after_epoch=epoch, rank=rank,
+                                                           prio=prio)
                         if not ok:
                             return
                         holding, born = True, self.gen                  # (the engine it now has the control lines of)
@@ -2785,8 +2840,18 @@ class StrataEngine:
                     def ask():        # as give_way above, for the slot this admission reads into (the engine's -
                         nonlocal asked   # BPLACE's; a read only gives way once it has started, so none yet: no BYIELD)
                         sl = slot if slot is not None else (self._bplace["slot"] if self._bplace else None)
-                        if (not asked and sl is not None and not embeddings and yields < self.YIELDS_MAX and
-                                self._shorter_waiting(len(prompt))):
+                        if asked or sl is None or embeddings or yields >= self.YIELDS_MAX:
+                            return
+                        lvl = prio if prio is not None else PRIO_NORMAL
+                        gated = priority_reads_on()
+                        # P4 (SAGUARO_PRIORITY_READS): a lower-priority read gives way at its next chunk boundary -
+                        # keeping what it read (the slot's hold; the resend continues there), the brief's "paused,
+                        # keeping what it read, when a high request arrives" - when a high request waits for the
+                        # lines.  A high read never gives way (the brief: never lowered or paused), so with the flag
+                        # on #656's shorter-waiter rule stands for it no more either; normal vs low keeps today's
+                        # rule (#656).  Off: #656 alone, as before.
+                        if (gated and lvl != PRIO_HIGH and self._high_waiting()) or \
+                                ((not gated or lvl != PRIO_HIGH) and self._shorter_waiting(len(prompt))):
                             self._send(f"BYIELD {sl}")
                             asked = True
 

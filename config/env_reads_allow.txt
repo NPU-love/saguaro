@@ -952,6 +952,7 @@ serve/qfn_engine.py	SAGUARO_BATCH_WRAP_SPILL
 serve/qfn_engine.py	SAGUARO_ENGINE_NICE
 serve/qfn_engine.py	SAGUARO_FATAL_EXIT_S
 serve/qfn_engine.py	SAGUARO_KEEP_LEFTOVERS
+serve/qfn_engine.py	SAGUARO_PRIORITY_READS
 serve/qfn_engine.py	SAGUARO_REPEATABLE
 serve/qfn_engine.py	SAGUARO_REQUEST_LINES
 serve/qfn_engine.py	SAGUARO_SHUTDOWN_S
