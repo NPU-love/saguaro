@@ -1,141 +1,48 @@
 VERDICT: MERGE-WITH-NITS
 
-Read-only review of `git diff e4bfb933b6..HEAD` (2 commits, 6 files +667/-245: the move df6248e79f - 5 files -
-plus the report 89a9e157e) against PLAN-p4-unit-8.md and REPORT-p4-unit-8.md. Load-bearing claims re-verified
-first-hand, not taken on the report's word. No blocking finding; no required plan item skipped or deferred by the
-coder; no test weakened, flipped, or touched. The move is a pure verbatim relocation of host-only telemetry/probes
-(the map's R18 + R19, "State struct: none") out of generate.cpp's anonymous namespace into
-engines/qfn/src/platform/ (namespace `strata::platform`), call sites kept in generate.cpp.
+Review of `git diff 9f3ca0bd4354b1fb30ec569df3a1df16a9db2c91..HEAD` (two commits: the move a98d8f161, 5 files +295/-201; the report 6c9c048ac) against PLAN-p4-unit-9.md and REPORT-p4-unit-9.md. Every load-bearing claim was re-verified first-hand, not taken on the report's word.
 
-## Verdict rationale
+## What was verified
 
-Every plan item is delivered with a commit (table below). The verbatim claim is proven programmatically, not
-asserted: all 9 moved function bodies are byte-identical between the base region (generate.cpp 1923-2145 at
-e4bfb933b6) and the new cpp modulo exactly the three disclosed `static` removals (ram_note, file_tier_activity,
-disk_wait_thread_count - redundant `static` inside an anon ns, dropped for the external linkage the header carries);
-the `MemSample` struct and all 8 pre-function comment blocks are byte-identical in the header; the 223-line region
-deleted from generate.cpp is byte-exact against the base. The load-bearing CMake link order is proven at the binary
-level: `nm` over the linked CUDA saguaro-qfn shows all 9 moved functions AND `strata::core::memory_source_name`
-defined (T), 0 undefined references - the strata_platform-before-strata_engine order resolves the cross-archive
-symbol exactly as the report claims. No test file is in the diff; no generated file (serve/qfn_engine.py,
-server.py) is in the diff; the moved code adds no lock, thread, async or stdout surface (the only I/O is the
-pre-existing `disk_wait_threads(FILE*)` fprintf and the `/proc`+sysfs reads, moved verbatim); no caller of a moved
-function exists outside generate.cpp (they were anon-ns-internal and remain internal in effect), so the
-internal->external linkage change is safe (no ODR exposure). Commits are named-path, plain, no attribution lines,
-no upstream/push; tree clean.
+- **Verbatim (byte-diffed against the base 9f3ca0bd4's generate.cpp):** regionA - the BatchStallWatch/BatchStallPhase comment + both structs (base 588-633 -> engines/qfn/include/strata/obs/batch_stall.hpp:40-85) - byte-identical; stall_report (base 1931-1986 -> engines/qfn/src/obs/batch_stall.cpp:29-84) - byte-identical; the `g_req_vram_free_mib{-1}` definition (base 1926 -> batch_stall.cpp:27) and the globals' comments (-> batch_stall.hpp:87-88, 91-92) - byte-identical; all four adapt_* bodies + comments (base 2007-2051 -> batch_stall.cpp:86-130) - byte-identical. The only rewritten line in the whole move is the disclosed `inline` on kVramSafeMib (base 1929 -> batch_stall.hpp:93).
+- **generate.cpp diff (+44/-200):** exactly 1 include line (engines/qfn/src/program/generate.cpp:45) + 43 qualified `strata::obs::` call-site lines in; 157 region lines out (47+64+46 over the three deletion hunks @@ -585/-1921/-2004) + the 43 original call-site lines out. Nothing else changed. Every remaining mention of a moved symbol in generate.cpp is a comment (lines 9087, 15246, 15250, 16569, 32090). SwapHome (generate.cpp:609), mem_mark (1879), res_check (1899), res_patch_pairs (1922), res_pairs_alloc (1934) and `using Clock` (587) stay, as the map says. File is 33049 lines (33205 - 156, as reported).
+- **CMake:** `strata_obs` STATIC library (engines/qfn/CMakeLists.txt:2216-2217), unconditional, CPU-compiled; linked only by the GPU-gated `strata` target, ahead of strata_platform (CMakeLists.txt:1371) - the same pattern as unit-8's strata_platform (2200) and unit-3's strata_sched. No compile-flag, kernel-target, file-list or arch change anywhere in the CMake diff.
+- **Link order proven at the binary level:** `nm -C` over the linked scratch/build-p4u9-cuda/saguaro-qfn (ELF 64-bit PIE) shows every strata::obs symbol defined - `T stall_report`, `T adapt_nowait/lag/overlap/evict_sync`, `W BatchStallPhase::~BatchStallPhase`, `D g_req_vram_free_mib` - and 0 undefined references; the strata_obs-before-strata_platform order resolves stage_text/mem_sample/disk_wait_threads. The CUDA tree is up to date at HEAD (ninja: no work to do); its log shows 9 warnings, all pre-existing (incl. generate.cpp:19861's -Waddress = unit-8's 20017 shifted by this move's -156 lines), 0 errors.
+- **Plan's named checks, re-run CPU-only, one at a time:** CPU build 357/357 with 0 warnings; ctest 143 = 137 passed / 4 GPU-skipped / 2 failed - the 2 are this host's known env pair (pool_tasks_test Timeout, pool_cores_test), one for one with the unit-3..8 baselines (REPORT-p4-unit-8.md:159), and platform_numa_test passed this run (unit-8's review O1 drift did not recur). `python3 tools/gen_region_map.py --check` rc 0: R08 def@50 -> batch_stall.hpp, R21 def@29 -> batch_stall.cpp, R20 resolves at its :26438 call site, no unresolvable entries. HIP-syntax substitute rc 0 on both arms (`-DSAGUARO_USE_HIP`, `-DSAGUARO_HIP_GFX906` over batch_stall.cpp; tools/hip_syntax_check.py globs only src/*.cu - it does not cover engines/qfn, so the substitute is the tree's only option, unit-8 precedent). Launch-order check: no launch-trace test exists in this tree (grep over tests/, engines/qfn/tests/, serve/, tools/ - 0 matches, as p4-unit-1..8 re-verified); the moved text carries zero kernel-launch/CUDA tokens (mechanical grep - the only CUDA token in either new file is the prose comment at batch_stall.hpp:12); the 43 call sites are the same statement/position/condition, only qualified; no flag or kernel-target input changed.
+- **No test file, no serve/ file, no generated file (serve/qfn_engine.py, server.py) in the diff.** No test added, changed, or weakened; nothing answered -> refused; the ctest count is unchanged at 143.
+- **Locks/threads/stdout:** the moved code adds no lock and no thread; the adapt_* function-local statics keep their C++11 thread-safe initialization; the stderr/stdout writes (batch_stall.hpp:75-76, batch_stall.cpp:31-62) are verbatim with the same fflush points - no line-interleaving change. The internal->external linkage change (g_req_vram_free_mib) is ODR-safe: no other TU in the tree defines strata::obs or kVramSafeMib (grep; vram_policy.hpp:4,21 mention them in comments only).
+- **Commit hygiene:** the move commit adds exactly the 5 named files; the report commit adds exactly REPORT-p4-unit-9.md; no Co-Authored-By / Claude-Session / Assisted-by lines in either; the branch has no upstream (not pushed). No secrets; the only absolute paths in the committed text are the nvcc toolchain path in the report's build commands (REPORT-p4-unit-9.md:60,68 - the same path unit-8's report names, REPORT-p4-unit-8.md:151,161).
 
 ## Findings by severity
 
-### Blocking
-- none.
+**F1 - manager attention (disclosed deviation, verified build-forced; not a defect, not a parked item):** SwapHome stays in generate.cpp. The plan's parenthetical names it among the moved types; the report discloses the deviation (REPORT-p4-unit-9.md:113, section 7.1) and I verified the force behind it: SwapHome carries a `cudaStream_t stream;` member (generate.cpp:611), a device type with no CPU-build shim in this tree (strata/core/verify.hpp:35 includes <cuda_runtime.h> unconditionally and is GPU-only; engines/qfn/metal/include/metal_compat/cuda_runtime.h is Metal-only), so a verbatim move into a CPU-compiled obs/ would fail the plan's own CPU-build + ctest check. The map's own R08 row scopes the destination "obs/ + exec/" (ref/REPORT-p4-split-map-2.md:93) - the device half is exec/'s - and the unit's stated purpose, making BatchStallWatch/BatchStallPhase visible to sched/ (map :298-300), is fully achieved without SwapHome: BatchStallWatch (batch_stall.hpp:50) and BatchStallPhase (batch_stall.hpp:80) are moved and visible. The map's "host-only / GPU owed: none" assessment (map :299-300) is only coherent with SwapHome left on the device side. Manager's call whether a follow-up exec/ step takes SwapHome; the report routes it that way.
 
-### Observations for the manager (not defects, not merge-blocking)
+**O1 - nit:** the two new obs files end without a trailing newline (batch_stall.hpp:102, batch_stall.cpp:132 - verified with tail -c1; disclosed at REPORT-p4-unit-9.md:118) - matches the tree's pattern and unit-8's review O4; a next-cleanup item, correctly out of scope per the plan's "separate from any cleanup".
 
-- **O1 - a third host-env ctest failure appeared that the report does not list (host state, not the move).** My
-  CPU ctest run (scratch/build-p4u8, `CUDA_VISIBLE_DEVICES=` empty) gave 143 tests: 136 passed, 4 GPU-gated skipped
-  (#124 expert_multi_test, #126 native_hadamard_test, #127 tq_cpu_parity, #128 tq_cpu_parity_avx2 - the same four
-  the report and units 3-7 baselines list), **3 failed**: #113 pool_tasks_test (Timeout 180.36s), #130
-  pool_cores_test (Failed), and **#58 platform_numa_test (Failed)**. The report lists 2 failures (pool_tasks +
-  pool_cores); platform_numa_test **passed** in the coder's run (scratch/p4u8/ctest.log: "72/143 ... Passed 0.16
-  sec"). It is the SAME binary (ninja "no work to do", mtime Dec 18 18:38) on the SAME host - so this is host-state
-  drift, not a regression. Cause is mechanical: numa_test.cpp:57-68 maps 64 MiB with `numa_map(bytes, node,
-  strict=false)`; numa.cpp's `numa_bind` uses **MPOL_PREFERRED** for `strict=false`, which falls back to another
-  node when the target node lacks free memory. This host's node 1 now has **658 MB free** (of 129 GB; `numactl
-  --hardware`), so the binding can no longer stay on node 1 ("mapping bound to node 1: 0 MiB there"). The move
-  touches no NUMA source (`git diff --stat` over numa.cpp/numa_test.cpp empty), platform_numa_test does not link
-  strata_platform (CMakeLists.txt:2282 builds it from numa.cpp + numa_test.cpp directly), and it fails 5/5 solo
-  runs while node 1 stays exhausted. It is the same class as the pool_tasks/pool_cores host-env pair. The report's
-  "2 failures" was accurate at the coder's run time; I record the discrepancy so the manager sees the current host
-  state, and note it is unrelated to this change. (pool_cores_test's failure text - "the workers sit on the
-  topology's cores, in its order" on this 2-node/40-logical-processor host - is likewise topology-env, and the move
-  touches no pool/affinity source.)
-- **O2 - "call sites unchanged" delivered as qualified call sites (disclosed, required, house precedent).** The plan
-  says "call sites unchanged"; the functions left generate.cpp's anonymous namespace, so an unqualified call
-  (`mem_sample()`) no longer resolves and qualification (`strata::platform::mem_sample()`) is required for the TU to
-  compile. The 21 call-site lines stay in generate.cpp at the same position with the same statement and condition -
-  only the callee name (and, on 2 `const MemSample` lines, the type) is qualified. This is the unit-5/7 house
-  pattern (generate.cpp carries no `using`-declarations for functions). Flagged as a judgment call for the manager,
-  not a defect: the substance of "call sites stay in place, behaviour identical" is met; only the literal wording
-  "unchanged" is adapted, as it mechanically had to be.
-- **O3 - the MOVED-dict append placement is the source of the move's one new conflict (disclosed, benign).**
-  tools/gen_region_map.py appends R18+R19 after the "R31" entry rather than in numeric position (between R12 and
-  R31). int-14g (via unit-7) appends R63 after R31, so both branches insert at the same spot -> a git conflict on
-  gen_region_map.py at merge time (generate.cpp and CMakeLists.txt auto-merge clean). Resolution is the routine
-  MOVED-dict convergence (keep R04, R11, R12, R31, R18, R19, R63). The report discloses this with the
-  numeric-ordering alternative (which would auto-merge); the manager can prefer either at integration. Not a defect
-  in this branch.
-- **O4 - two cleanup nits the move surfaces, correctly left out of scope.** (a) progress.hpp:75 still names
-  "generate.cpp's stall_report / stage_text" - after the move stage_text lives in platform/host_telemetry.cpp
-  (stall_report stays in generate.cpp; it is R08's, unit 9's). (b) The 2 new platform files end without a trailing
-  newline (matching the tree's 826-file pattern). Both are documentation/cosmetic, in the plan's "separate from any
-  cleanup" scope, and disclosed (REPORT 7.5/7.6); deferring them to the next-cleanup pass is correct, not a skip of
-  a required item.
+**O2 - nit:** the MOVED-dict entries are appended after R19 rather than in numeric position (tools/gen_region_map.py:263-267) - unit-7/8 precedent, disclosed (REPORT-p4-unit-9.md:117); it is the source of the gen_region_map.py convergence conflicts in int-14g/int-14h (REPORT section 6), benign merge-time convergence. Spot-checked: `git merge-tree` of HEAD vs saguaro/q1-int-14h conflicts on exactly the three files the report's table names.
 
-### GPU / platform work owed to the manager (listed, not run - correct per the run brief's division)
+**O3 - note for the map's author (not this branch):** the map's state-struct description of SwapHome (ref/REPORT-p4-split-map-2.md:294, "SwapHome { int dev; an ExpertCache* (a core type) }") omits the cudaStream_t member (generate.cpp:611) - the map inaccuracy behind the plan's SwapHome enumeration; the R08 row's "obs/ + exec/" (map :93) is the authoritative scope.
 
-The moved code is host-only (no numerics, no kernel, no device path); the map assesses "GPU owed: none" for
-correctness. What is owed is platform-build confirmation this host cannot run, listed per the house pattern (REPORT
-section 5): the real **HIP (hipcc/ROCm)** gfx906/gfx1201 builds (no hipcc and no /opt/rocm on this host - verified;
-the g++ `-DSAGUARO_USE_HIP` / `-DSAGUARO_HIP_GFX906` substitutes are rc 0, and launch_blocking's HIP arm is
-header-free `return false;`, so plain g++ exercises it fully; tools/hip_syntax_check.py globs only `src/*.cu`
-(:69), not engines/qfn, so it does not cover the moved file); **Metal (macOS)** and **Windows clang-cl** builds;
-the **SAGUARO_QFN=ON** parent build; **G0** on the CUDA/HIP arms; and the card-side status of the host-env pair
-(pool_tasks/pool_cores) plus platform_numa (O1). None run here - no GPU, no engine, no nvidia-smi.
+**O4 - observation, precedent-consistent:** strata_obs is compiled in the CPU build but linked into no CPU test executable (only the GPU-gated strata target links it, CMakeLists.txt:1371), so the moved code's runtime behaviour is exercised on-card, not by ctest - the same pattern as unit-8's strata_platform (no CPU test links it either). Low risk for a verbatim move: the bodies are byte-identical, and the CUDA link + nm prove symbol resolution.
 
-## Checks I re-ran (CPU only, one at a time; logs under scratch/review-p4u8/)
-
-- **Verbatim proof** (scratch/review-p4u8/verbatim_check.py against the base region extracted from
-  `git show e4bfb933b6:engines/qfn/src/program/generate.cpp` 1923-2145): 9/9 bodies byte-identical modulo the 3
-  disclosed `static` removals; struct + 18 comment lines byte-identical; region deletion byte-exact. rc 0.
-- **CPU build** (`cmake --build scratch/build-p4u8`, tree current - "ninja: no work to do"): rc 0. The moved TU
-  recompiled standalone with the project's warning set (`-O3 -std=c++20 -Wall -Wextra -Werror`): rc 0, zero output.
-- **CPU ctest** (`CUDA_VISIBLE_DEVICES=` empty, `TMPDIR=scratch`): 143 tests, 136 passed, 4 GPU-skipped, 3 failed
-  (pool_tasks Timeout, pool_cores, platform_numa - all host-env, see O1). The 4 skips and the pool_tasks/pool_cores
-  pair match the report and the units 3-7 baselines one for one.
-- **CUDA sm_75 build** (build-only, no device run): the report's tree (scratch/build-p4u8-cuda) is current
-  ("ninja: no work to do"); saguaro-qfn linked (117,557,416 bytes, ELF 64-bit x86-64 PIE - matches the report);
-  cuda_build.log has 0 `undefined reference` / `: error`. `nm -C` over the binary confirms all 9 moved functions +
-  `strata::core::memory_source_name` defined (T) - the link order resolves.
-- **HIP syntax substitute** (`g++ -std=c++20 -fsyntax-only -DSAGUARO_USE_HIP` and `-DSAGUARO_HIP_GFX906` over
-  host_telemetry.cpp): rc 0, zero output on both arms.
-- **gen_region_map.py --check**: rc 0; R18 mem_sample def@42 and R19 drive_read_gbps def@214 both resolve as
-  `(moved: engines/qfn/src/platform/host_telemetry.cpp)`; 0 MISSING.
-- **Launch-order check**: the plan names "the launch-order check p4-unit-1 used"; no launch-trace/order test exists
-  in this tree (`grep -rl 'launch.trace|launch.order|kernel.order'` over tests/ engines/qfn/tests/ serve/ tools/ =
-  0 matches, as units 1-7 re-verified). The report's substitute arms hold: the moved body contains no kernel launch,
-  no CUDA/HIP call and no device token (the only CUDA/HIP tokens are two prose comments, launch_blocking's
-  `#if defined(SAGUARO_USE_HIP)` guard, and its `getenv("CUDA_LAUNCH_BLOCKING")` - an env read, not a CUDA call);
-  the 21 call-site lines are the same statement/position/condition with only the callee qualified; and the CMake
-  diff changes no compile flag, kernel source, arch or kernel target.
-- **Scope/hygiene**: diff is 6 files (REPORT + CMakeLists + host_telemetry.hpp/.cpp + generate.cpp +
-  gen_region_map.py); no test file, no serve/ generated file; no absolute path in any code file (the one
-  `/data/llm/maya/.git/info/exclude` reference is in the report's prose, disclosing the force-add mechanism - house
-  pattern); no secrets; commits single-purpose named-path adds, no Co-Authored-By/Claude-Session/Assisted-by
-  trailers, no upstream, tree clean.
+**GPU/platform owed to the manager** (listed in REPORT-p4-unit-9.md section 5, correctly not run here - build-only was all this host ran): the real HIP (hipcc/ROCm) gfx906/gfx1201 builds, Metal/macOS, Windows clang-cl (stall_report's _WIN32 MiniDump arm, batch_stall.cpp:64-83), the SAGUARO_QFN=ON parent build, G0 on the CUDA/HIP arms, on-card execution of the stall line / stall report / adapt env reads, and the card-side status of the pool_tasks/pool_cores host-env pair.
 
 ## Plan conformance
 
-| # | PLAN-p4-unit-8.md requirement | status |
+| # | item (PLAN-p4-unit-9.md) | state |
 |---|---|---|
-| 1 | Move R18 + R19 (ram_note/MemSample/mem_sample + file_tier_activity/disk_wait_thread_count/stage_text/on_rotational_disk/disk_wait_threads/drive_read_gbps/launch_blocking) out of QFN main() into engines/qfn/src/platform/, one verbatim move commit, header + namespace strata::platform | done (df6248e79f; 5 files +346/-245; verbatim proven programmatically) |
-| 2 | No state struct (map section 7: "State struct: none") | done (header of declarations + cpp of definitions + the MemSample struct; no captures to carry) |
-| 3 | Call sites stay in generate.cpp, behaviour identical | done (21 call sites stay in place; callee qualified strata::platform:: as the move requires - disclosed, unit-5/7 precedent; see O2) |
-| 4 | CPU build + ctest | done (CPU build rc 0, moved TU clean under -Wall -Wextra -Werror; ctest 143 with host-env failures only - see O1) |
-| 5 | The launch-order check p4-unit-1 used | done (no such test exists in the tree - verified 0 matches; the report's substitute arms hold: no kernel launch in the moved code, call sites identical except qualification, no compile-flag/kernel-input change) |
-| 6 | CUDA sm_75 build of saguaro-qfn (-DCMAKE_CUDA_COMPILER=/usr/local/cuda-13.1/bin/nvcc) | done (build-only rc 0; saguaro-qfn linked 117,557,416 bytes ELF PIE; nm confirms moved symbols + memory_source_name resolved, 0 undefined reference) |
-| 7 | The HIP syntax check | done (g++ -fsyntax-only with -DSAGUARO_USE_HIP and -DSAGUARO_HIP_GFX906, rc 0 zero output both arms; no hipcc/ROCm on this host and hip_syntax_check.py covers only src/*.cu, so the full ROCm build is platform work the host cannot run - listed for the manager per the run brief's division, REPORT section 5) |
-| 8 | REPORT-p4-unit-8.md: regions moved, lines, expected conflicts | done (89a9e157e; regions + line counts + the one new int-14g MOVED-dict conflict with its alternative, REPORT sections 2/6/7.2) |
-| 9 | Named paths, plain commit messages, no attribution lines, no push | done (2 commits, named-path adds, no Co-Authored-By/Claude-Session/Assisted-by trailers, no upstream, tree clean) |
+| 1 | Read ref/REPORT-p4-split-map-2.md section 7 "Unit 9 - obs/"; find by symbol | done (REPORT section 1's table; the symbol-found regions verified against the base byte-for-byte) |
+| 2 | Move R08 + R21's obs half into engines/qfn/src/obs/, namespace strata::obs, one verbatim move commit, separate from cleanup | done (a98d8f161): BatchStallWatch / BatchStallPhase / stall_report / adapt_nowait / adapt_lag / adapt_overlap / adapt_evict_sync + the two #2065 globals stall_report prints - all verbatim (byte-diffed above). SwapHome: not moved - the disclosed build-forced deviation F1 above, for the manager's call |
+| 3 | Leave mem_mark and res_check/res_patch_pairs/res_pairs_alloc in place as the map says | done (generate.cpp:1879, 1899, 1922, 1934 - verified still there) |
+| 4 | CPU build + ctest | done (357/357 zero warnings; ctest 143: 137 passed, 4 GPU-skipped, the 2 known host-env failures one for one with the unit-8 baseline) |
+| 5 | Launch-order check | done via the p4-unit-1 three arms (no launch-trace test exists in this tree - 0 matches; the moved code carries no kernel launch; the 43 call sites are the same statement/position/condition; no flag or kernel-target change) |
+| 6 | CUDA sm_75 build | done (build-only: saguaro-qfn linked, rc 0, 0 undefined reference, nm proves the strata_obs-before-strata_platform order; 9 warnings all pre-existing) |
+| 7 | HIP syntax check | done via the g++ substitute, both arms rc 0 (hip_syntax_check.py does not cover engines/qfn; the real hipcc build is manager-owed, listed) |
+| 8 | REPORT-p4-unit-9.md | done (6c9c048ac) |
+| 9 | Named paths, plain commit messages, no attribution lines, no push | done (verified: 5 named files in the move commit, report-only in the second; no attribution lines; no upstream on the branch) |
 
-No numbered item is absent or parked by the coder, so no FIX-FIRST trigger applies. No test was changed from
-answered to refused and no assertion weakened (the diff adds and touches no test; the ctest count is unchanged at
-143; the only new failure, platform_numa, is host memory-state drift unrelated to the move - O1).
+No test changed answered -> refused; no assertion weakened; no required item parked by the coder - the one deviation from the plan's symbol list is build-forced and fully disclosed (F1), and the map's own R08 row scopes the device half to exec/.
 
-Rules checked: none touched (plans/arch-next/SPEC-saguaro.md and ref/SPEC-saguaro.md are both absent from this
-worktree; this is a pure verbatim move of host-only telemetry/probes - no SPEC rule's behaviour, no numerics, no
-kernel, no engine/spec surface, no spec.lock change). tools/review_lint.py on this file: OK.
+Rules checked: none touched (plans/arch-next/SPEC-saguaro.md is absent from this worktree, as in unit-8's review; a pure verbatim move of host-only code - no SPEC rule's behaviour, no numerics, no kernel, no engine/spec surface, no spec.lock change).
 
-REVIEW-RESULT.md is the only file written; no code edited; no GPU, no engine, no nvidia-smi (the CUDA sm_75 build
-is build-only - compile + link, no device execution); no path outside the worktree; relative paths only; no cd, no
-cd .., no git stash, no pkill -f/pgrep -f; scratch/review-p4u8/ for all temp files and logs; no git add -A; no
-sub-agents; no questions asked; no Co-Authored-By / Claude-Session / Assisted-by lines.
+Review hygiene: REVIEW-RESULT.md is the only file written and the only file committed (named-path add -f past the .git/info/exclude entry that names it - the house pattern unit-8's review followed). No code edited; no GPU, no engine, no nvidia-smi (the CUDA sm_75 build is build-only - compile + link + nm, no device run); no path outside the worktree; relative paths only; no cd / cd .. / git stash / pkill -f / pgrep -f; scratch/review-p4u9/ for this review's temp files; no git add -A; no sub-agents; no questions asked; no Co-Authored-By / Claude-Session / Assisted-by lines.
