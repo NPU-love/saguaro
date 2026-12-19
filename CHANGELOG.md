@@ -25,6 +25,12 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
 on every host, not release candidates.
 
+**Fixed since beta.5**
+- An update that rebuilds one engine no longer deletes another engine built in the same folder: the clean rebuild cleans only the engine it rebuilds (on beta.5 rebuilding DeepSeek's engine removed Qwen4's engine and its kernel libraries), and an engine whose files are missing is rebuilt instead of being reported up to date.
+- A long prompt read that is stopped part-way (the request cancelled or retried) keeps the tokens it had read, so the retry continues from there instead of reading the prompt again from the start.
+- On AMD under Linux, the system pushing memory out to swap now counts as memory pressure, so the engine gives memory back instead of letting the desktop be swapped out (a run on an RX 9070 XT host swapped about 21 GB of other programs out with nothing given back).
+- Two release gates started at once from the same install no longer overwrite each other's check files.
+
 **Fixed since beta.4**
 - A conversation that grows while another long one is open no longer gets refused for memory: the slot fit gives the expert cache's shortfall again (two ~131K-token conversations at once on a 16 GB card were refused with 4.3 GB of expert cache still able to give way), and its request to the memory broker is the slot's real need.
 - The release gate's production-config check judges production configs as the stock --update will leave them, so a beta no longer fails on overrides the update removes.
