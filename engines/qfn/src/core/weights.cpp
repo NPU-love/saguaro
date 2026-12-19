@@ -1,6 +1,7 @@
 // src/core/weights.cpp - the dense-weight loader.  See the header for the engine-vs-pack distinction.
 #include "strata/core/mem_route.hpp"
 #include "strata/core/capture_lock.hpp"
+#include "strata/core/host_residency.hpp"   // MU-7: the weight upload's pinned staging, gated on the residency declaration
 #include "strata/core/weights.hpp"
 #include <vector>
 #include <cmath>
@@ -176,7 +177,12 @@ bool WeightTable::read_bf16_host(const std::string& name, std::vector<uint16_t>&
 }
 
 bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
-                       const std::set<std::string>* skip) {
+                       const std::set<std::string>* skip, const ModelSpec& spec) {
+    // MU-7 (ref/DESIGN-metal-unify.md P4 item 4): "weights mapped, own residency" - the backend maps the weights
+    // itself, so the shared host uploads no device weight copies and allocates no pinned staging for the upload.
+    // False for CUDA/HIP (and for every caller that leaves the spec at its default), so the load below is byte for
+    // byte what it was.
+    const bool upload = !spec.weights_mapped_own_residency;
     // p2-route-allocs (MEM-1): the load path's staging buffers belong to the weights owner.
     strata::mem_route::Scope weights_scope{strata::mem_route::Owner::weights};
     const std::string path = pack_dir + "/index.txt";
@@ -238,7 +244,7 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
         }
         pool = at;
     }
-    if (arena_bytes < pool) {
+    if (upload && arena_bytes < pool) {
         err = "arena is " + std::to_string(arena_bytes) + " B but the index needs " + std::to_string(pool);
         return false;
     }
@@ -256,13 +262,15 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
     // STAGE_OUT IS TWICE STAGE_IN because a conversion can now GROW: widening an fp16 scale plane to f32
     // doubles it.  Sized at CHUNK it would have written 8 MiB past the end of a pinned allocation for every
     // one of the 90 widened tensors - a heap corruption that would have been blamed on whatever ran next.
+    //
+    // MU-7: the allocation is strata::core::alloc_weight_upload_staging - the same two pinned buffers, or under
+    // "weights mapped, own residency" nothing at all (the pair stays null and the upload below is skipped, the
+    // backend having mapped the weights itself).  The gpu::fake unit test drives that helper, so the host and the
+    // test allocate through one code path.
     void* stage_in = nullptr;
     void* stage_out = nullptr;
-    if (strata::mem_route::routed_cudaHostAlloc(&stage_in, CHUNK, cudaHostAllocDefault) != cudaSuccess ||
-        strata::mem_route::routed_cudaHostAlloc(&stage_out, CHUNK * 2, cudaHostAllocDefault) != cudaSuccess) {
+    if (!alloc_weight_upload_staging(spec, CHUNK, &stage_in, &stage_out)) {
         err = "cudaHostAlloc for the staging buffers failed";
-        if (stage_in) strata::mem_route::routed_cudaFreeHost(stage_in);
-        if (stage_out) strata::mem_route::routed_cudaFreeHost(stage_out);
         return false;
     }
 
@@ -278,7 +286,9 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
     double upload_ms = 0;
     for (size_t row_i = 0; row_i < rows.size(); ++row_i) {
         const IndexRow& r = rows[row_i];
-        if (skipped[row_i]) {
+        // MU-7: under "weights mapped, own residency" every row takes this metadata-only path (as a skipped row
+        // does) - no read, no conversion, no device copy; the backend maps the weights itself.
+        if (skipped[row_i] || !upload) {
             WeightRef wr;
             wr.data = nullptr;
             wr.resident = false;
@@ -505,10 +515,11 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
         }
     }
     if (cur) std::fclose(cur);
-    strata::mem_route::routed_cudaFreeHost(stage_in);
-    strata::mem_route::routed_cudaFreeHost(stage_out);
+    // (MU-7: under "weights mapped, own residency" the staging pair was never allocated - nothing to give back.)
+    if (stage_in != nullptr) strata::mem_route::routed_cudaFreeHost(stage_in);
+    if (stage_out != nullptr) strata::mem_route::routed_cudaFreeHost(stage_out);
 
-    report_.arena_bytes = pool;
+    report_.arena_bytes = upload ? pool : 0;   // (MU-7: no device weight arena was allocated)
     report_.read_ms = now_ms() - t_read0 - upload_ms;
     report_.upload_ms = upload_ms;
     if (strata::core::device_sync() != cudaSuccess) { err = "cudaDeviceSynchronize after the load failed"; return false; }
