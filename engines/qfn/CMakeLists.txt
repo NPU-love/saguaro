@@ -855,32 +855,43 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
                           src/kernels/cuda/router_top10.cu
                           src/kernels/cuda/quantize_act.cu
                           src/kernels/cuda/rope.cu
+    src/kernels/rope_host.cpp   # MU-11: rope.cu's host half, backend-neutral
                           src/kernels/cuda/sampler.cu
                           src/kernels/cuda/s2_gemv_q8.cu
     src/kernels/cuda/s2_expert_grouped.cu
+    src/kernels/shared_expert_host.cpp   # MU-11: shared_expert.cu's host half, backend-neutral
                           src/kernels/cuda/shared_expert.cu
+    src/kernels/gr_host.cpp   # MU-11: gr.cu's host half, backend-neutral
                           src/kernels/cuda/gr.cu
                           src/kernels/cuda/gdn.cu
                           src/kernels/cuda/qsa.cu
                           src/kernels/cuda/elementwise.cu
                           src/kernels/cuda/bf16_gemv.cu
                           src/kernels/cuda/native_mmvq.cu
+    src/kernels/native_mmvq_host.cpp   # MU-11: native_mmvq.cu's host half (the type gate), backend-neutral
                           src/kernels/cuda/native_bf16.cu
                           src/kernels/cuda/splitk.cu
                           src/kernels/cuda/native_gr_norm.cu
                           src/kernels/cuda/native_moe.cu
+    src/kernels/native_moe_host.cpp   # MU-11: native_moe.cu's host half, backend-neutral
+    src/kernels/native_gdn_host.cpp   # MU-11: native_gdn.cu's host half, backend-neutral
                           src/kernels/cuda/native_gdn.cu
                           src/kernels/cuda/native_gr_postops.cu
                           src/kernels/cuda/native_router.cu
+    src/kernels/native_router_host.cpp   # MU-11: native_router.cu's host half, backend-neutral
                           src/kernels/cuda/route_prior.cu
                           src/kernels/cuda/native_gdn_preprocess.cu
                           src/kernels/cuda/native_qsa.cu
+    src/kernels/native_qsa_host.cpp   # MU-11: native_qsa.cu's host half, backend-neutral
                           src/kernels/cuda/native_rope.cu
+    src/kernels/native_rope_host.cpp   # MU-11: native_rope.cu's host half, backend-neutral
                           src/kernels/cuda/native_ple_postops.cu
                           src/kernels/cuda/native_flash_attn.cu
                           src/kernels/cuda/native_qsa_indexer.cu
+    src/kernels/native_qsa_indexer_host.cpp   # MU-11: native_qsa_indexer.cu's host half, backend-neutral
                           src/kernels/cuda/native_qsa_score.cu
                           src/kernels/cuda/ple.cu
+    src/kernels/ple_host.cpp   # MU-11: ple.cu's host half, backend-neutral
                           src/kernels/cuda/kv_q8.cu
                           src/kernels/cuda/yarn_step.cu
                           src/kernels/cuda/kv_stream.cu

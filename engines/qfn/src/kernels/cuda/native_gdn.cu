@@ -34,7 +34,6 @@
 
 namespace strata::kernels {
 namespace {
-std::atomic<bool> enabled{false};
 constexpr int S = 128;
 static_assert(S == strata::geo::shared_size(&strata::core::ModelGeometry::ssm_state_size), "native_gdn is compiled for core/geometry.hpp");
 
@@ -91,9 +90,6 @@ bool overlap(const void* a, size_t an, const void* b, size_t bn) {
     return ap < bp + bn && bp < ap + an;
 }
 }
-
-void native_gdn_set_enabled(bool value) { enabled.store(value, std::memory_order_relaxed); }
-bool native_gdn_enabled() { return enabled.load(std::memory_order_relaxed); }
 
 void native_gdn_step(float* state, const float* q, const float* k, const float* v,
                      const float* gate, const float* beta, float* output,
