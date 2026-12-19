@@ -10,8 +10,7 @@
 // pass against either order.
 #include "strata/core/mem_route.hpp"
 #include "strata/kernels/sampler.hpp"
-
-#include "saguaro/sample/rng.hpp"   // p8-one-sampler: host_philox_uniform / host_gumbel_exp delegate here
+#include "strata/kernels/host_sampler.hpp"
 
 #include <cuda_runtime.h>
 
@@ -134,22 +133,15 @@ int run(const char* name, const std::vector<float>& logits, int n_tokens, const 
     return bad;
 }
 
-// The Philox draw, host side - p8-one-sampler (PLAN-migration P8 item 1): DELEGATED to the runtime's one
-// transcription (saguaro::sample::philox_uniform, runtime/sample/include/saguaro/sample/rng.hpp), so this
-// parity test now pins the DEVICE kernel against the library every engine will sample through, not against a
-// second copy of it.  `__umulhi(a, b)` is the high half of a 32x32 multiply, spelled
-// `(uint32_t)(((uint64_t) a * b) >> 32)` in both.  recorded_logits_gen.cpp recorded the picks of the twin this
-// replaces over 205 fixtures with 0 mismatches before the delegation (runtime/sample/tests/).
-float host_philox_uniform(uint64_t seed, uint64_t counter) {
-    return saguaro::sample::philox_uniform(seed, counter);
-}
-
-// The Gumbel-max noise, host side - a transcription of the kernel's `gumbel_exp` (SAGUARO_SPEC_GUMBEL): Exp(1) from
-// a splitmix64 hash of (seed, counter, token id).  The pick is argmax_i p_i / E_i, an exact sample of p.
-// Delegated to the runtime's transcription (saguaro::sample::gumbel_exp), as above.
-double host_gumbel_exp(uint64_t seed, uint64_t counter, uint32_t token) {
-    return saguaro::sample::gumbel_exp(seed, counter, token);
-}
+// The Philox draw and the Gumbel-max noise, host side - so the SAMPLED pick (not just the greedy argmax) can be
+// pinned against a reference: the shared host sampler's (include/strata/kernels/host_sampler.hpp - the Metal
+// engine samples with them).  Since p8-one-sampler (PLAN-migration P8 item 1) the shared sampler's two draws
+// delegate to the runtime's one transcription (saguaro::sample::rng), which recorded_logits_gen.cpp pinned
+// against the kernels' host twins over 205 fixtures with 0 mismatches before the delegation
+// (runtime/sample/tests/); so this test pins the DEVICE kernel against the library every engine will sample
+// through, not against a second copy of it.
+using strata::kernels::host_sampler::host_gumbel_exp;
+using strata::kernels::host_sampler::host_philox_uniform;
 
 // The full SAMPLED chain, host side - the kernel's `sampler_kernel` in serial form, in llama.cpp's order:
 // penalties on the raw logits during the top_k selection (ties to the lowest index), top_p's cut in double over
@@ -274,88 +266,12 @@ int sampled_cut(const std::vector<float>& l, const std::vector<int>& hist, const
 // a round that finds nothing stores id 0 with a -inf logit (and later rounds treat id 0 as taken, as `sampler_kernel`
 // does).  The mirror below follows the kernels, so rows with -inf, NaN, +inf and more requested than finite logits
 // can be pinned exactly.  On rows without those it is `sampled_reference`.
-struct SelList {
-    std::vector<int> ids;
-    std::vector<float> logit;
-};
-
-// The top_k list of `sampler_kernel` for one row: `window` is the counted history (the row's last penalty_last_n).
-SelList mirror_select(const float* l, int nv, const std::vector<int>& window, const strata::kernels::SamplerParams& p,
-                      int k) {
-    std::vector<float> s((size_t) nv);
-    for (int v = 0; v < nv; ++v) {
-        int c = 0;
-        for (int h : window) c += h == v;
-        float x = l[v];
-        if (c > 0) {
-            if (x <= 0.0f) x *= p.penalty_repeat; else x /= p.penalty_repeat;
-            x -= (float) c * p.penalty_freq + (c > 0 ? 1.0f : 0.0f) * p.penalty_present;
-        }
-        s[(size_t) v] = x;
-    }
-    SelList out;
-    std::vector<char> taken((size_t) nv, 0);
-    for (int i = 0; i < k; ++i) {
-        int best = nv;
-        float bv = -std::numeric_limits<float>::infinity();
-        for (int v = 0; v < nv; ++v)
-            if (!taken[(size_t) v] && s[(size_t) v] > bv) { bv = s[(size_t) v]; best = v; }
-        const int id = best < nv ? best : 0;
-        taken[(size_t) id] = 1;
-        out.ids.push_back(id);
-        out.logit.push_back(bv);
-    }
-    return out;
-}
-
-// The tail of `sampler_kernel` over a list (its first `k` entries): top_p, min_p, temperature, the Philox draw.
-int mirror_pick(const SelList& sel, int k, const strata::kernels::SamplerParams& p, int row) {
-    int n_keep = k;
-    float mx = sel.logit[0];
-    for (int i = 1; i < k; ++i) mx = std::fmax(mx, sel.logit[(size_t) i]);
-    if (p.top_p < 1.0f) {
-        double sum = 0.0;
-        for (int i = 0; i < k; ++i) sum += std::exp((double) sel.logit[(size_t) i] - (double) mx);
-        double cum = 0.0;
-        int cut = k;
-        for (int i = 0; i < k; ++i) {
-            cum += std::exp((double) sel.logit[(size_t) i] - (double) mx) / sum;
-            if (cum >= (double) p.top_p) { cut = i + 1; break; }
-        }
-        if (cut < p.min_keep) cut = p.min_keep < k ? p.min_keep : k;
-        n_keep = cut;
-    }
-    if (p.min_p > 0.0f) {
-        const float thresh = sel.logit[0] + std::log(p.min_p);
-        for (int i = 0; i < n_keep; ++i)
-            if (sel.logit[(size_t) i] < thresh) { n_keep = i; break; }
-    }
-    const float inv_t = p.temperature > strata::kernels::kSampleTempFloor ? 1.0f / p.temperature : 0.0f;   // #9485
-    auto scaled = [&](int i) { return sel.logit[(size_t) i] * inv_t; };
-    float smx = scaled(0);
-    for (int i = 1; i < n_keep; ++i) smx = std::fmax(smx, scaled(i));
-    double sum = 0.0;
-    for (int i = 0; i < n_keep; ++i) sum += std::exp((double) scaled(i) - (double) smx);
-    int pick = sel.ids[(size_t) (n_keep > 0 ? n_keep - 1 : 0)];
-    if (p.gumbel) {
-        double best = -1.0;
-        for (int i = 0; i < n_keep; ++i) {
-            const double r = std::exp((double) scaled(i) - (double) smx) / sum /
-                             host_gumbel_exp(p.seed, p.counter + (uint64_t) row, (uint32_t) sel.ids[(size_t) i]);
-            if (r > best) { best = r; pick = sel.ids[(size_t) i]; }
-        }
-        return pick;
-    }
-    const float u = host_philox_uniform(p.seed, p.counter + (uint64_t) row);
-    double cum = 0.0;
-    for (int i = 0; i < n_keep; ++i) {
-        cum += std::exp((double) scaled(i) - (double) smx) / sum;
-        if ((double) u < cum) { pick = sel.ids[(size_t) i]; break; }
-    }
-    return pick;
-}
-
-int sampled_k(int top_k, int nv) { return std::min(nv, (top_k > 0 && top_k < 64) ? top_k : 64); }
+// The mirror lives in include/strata/kernels/host_sampler.hpp, shared with the Metal engine's host sampler (whose
+// fast RowSampler tests/core/host_sampler_test.cpp pins to it): this test keeps pinning the mirror to the kernels.
+using strata::kernels::host_sampler::mirror_pick;
+using strata::kernels::host_sampler::mirror_select;
+using strata::kernels::host_sampler::sampled_k;
+using strata::kernels::host_sampler::SelList;
 
 // Rows uploaded once and sampled under many parameter sets: `sample` returns the picks of one launch on `stream`
 // (nullptr: the legacy stream), -1 prefilled as in `run`.

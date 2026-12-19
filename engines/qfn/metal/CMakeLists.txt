@@ -86,6 +86,13 @@ add_executable(runtime_hello tests/runtime_hello.cpp)
 target_link_libraries(runtime_hello PRIVATE strata_core_metal)
 enable_testing()
 add_test(NAME runtime_hello COMMAND runtime_hello)
+# the host sampler the engine picks sampled / penalised / biased tokens with (include/strata/kernels/host_sampler.hpp)
+# against the kernels' mirror (CPU, header-only).  runtime/sample/include: host_sampler.hpp reads the sampler
+# chain header, which since p8-one-sampler aliases the runtime's one sampler (saguaro::sample).
+add_executable(host_sampler_test ${SAGUARO_ROOT}/tests/core/host_sampler_test.cpp)
+target_include_directories(host_sampler_test PRIVATE ${SAGUARO_ROOT}/include
+                           ${SAGUARO_ROOT}/../../runtime/sample/include)
+add_test(NAME host_sampler_test COMMAND host_sampler_test)
 
 # The engine: ggml (the native expert formats' type traits and ggml-cpu) from a llama.cpp checkout at the commit the
 # PC build pins (CMakeLists.txt: 3cf03257).
