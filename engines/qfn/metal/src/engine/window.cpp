@@ -15,7 +15,7 @@
 #include "mtl_rt.h"
 #include "resource_path.h"
 #include "ref_quant.h"
-#include "arena_budget.h"
+#include "platform/mac_facts.hpp"   // MU-5: the arena-budget rule, moved here from engine/arena_budget.h (runtime/mem/platform/)
 #include "ctx_check.h"   // metal-ctx-check-1311: the load-time context check's pure arithmetic
 #include "stream.h"
 #include "../../tests/coop_probe.h"
@@ -27,6 +27,7 @@
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/platform/mac_memory.hpp"   // MU-5: the macOS samplers' one copy (the window's copies deleted)
 
 #include <algorithm>
 #include <chrono>
@@ -232,13 +233,13 @@ public:
     // rest back at its first window - Qwen4-35B-A3B to 1M on a 32 GB Mac
     bool kv_room(int64_t want, int64_t* room, std::string& why);
     std::string footprint_parts(double foot) const;   // what the engine's footprint is made of, for kv_room's lines
-    // 1.3.11: an idle conversation's K/V gives way (arena_budget.h: kv_idle_give, kv_take_cap; the host's vram_reclaim
+    // 1.3.11: an idle conversation's K/V gives way (mac_facts.hpp: kv_idle_give, kv_take_cap; the host's vram_reclaim
     // picks the conversation, saves it, and calls kv_give on its slot)
     bool kv_short(int64_t want, std::string& why);   // this slot's K/V grown to `want` cells: should an idle one give way?
     bool kv_holds() const { return s_->cap > std::min<int64_t>(max_cells_, kKvFirst); }   // more than the first capacity
     uint64_t kv_give();            // this slot's K/V back to its first capacity, no cell kept (the bytes freed)
     void kv_take(int64_t cells);   // this slot takes another conversation of `cells` cells: its K/V trimmed to it
-    ArenaMem kv_mem() const;
+    saguaro::mem::ArenaMem kv_mem() const;
     // metal-ctx-check-1311 (PLAN-metal-ctx-check-1311): the load-time context check's and the HMEM/KMEM
     // gauges' figures, off the window - the unified-memory numbers the CUDA/HIP builds' pinned-host copies
     // have no counterpart for (window_ctx_figures, the seam generate.cpp prints from)
@@ -1522,18 +1523,18 @@ double Window::run_ds(Cached& c) {
 
 namespace {
 Window* g_stream_window = nullptr;
-// What the process holds now, all of it (task_info TASK_VM_INFO): phys_footprint is its anonymous + wired + compressed memory
-// (not the clean file pages it only maps), resident_size is the RSS (those pages too).  Bytes; 0 when the call fails.
+// What the process holds now, all of it (mac_memory.hpp's mac_process_memory, task_info TASK_VM_INFO): phys_footprint
+// is its anonymous + wired + compressed memory (not the clean file pages it only maps), resident_size is the RSS (those
+// pages too).  Bytes; 0 when the call fails.
 struct ProcMem {
     double footprint = 0, rss = 0;
 };
 ProcMem proc_mem() {
-    task_vm_info_data_t ti;
-    mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
+    strata::platform::MacProcessMemory m;
     ProcMem r;
-    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t) &ti, &cnt) == KERN_SUCCESS) {
-        r.footprint = (double) ti.phys_footprint;
-        r.rss = (double) ti.resident_size;
+    if (strata::platform::mac_process_memory(m)) {
+        r.footprint = (double) m.footprint;
+        r.rss = (double) m.resident;
     }
     return r;
 }
@@ -1544,7 +1545,7 @@ void stream_atexit() {
 
 // The arena, once the rest is allocated (the MTP layer loads after init): what the GPU working set and the RAM leave
 // with SAGUARO_METAL_KEEP_FREE_GB kept for macOS (default: 7 GB, or 15% of the RAM when that is more - the M5 Max
-// froze with an 89 GB arena and 7 GB left beside a 50 GB n-gram table read through the file cache; arena_budget.h);
+// froze with an 89 GB arena and 7 GB left beside a 50 GB n-gram table read through the file cache; mac_facts.hpp);
 // SAGUARO_METAL_ARENA_GB sets it.
 bool Window::stream_arena(std::string& err) {
     uint64_t phys = 0;
@@ -1558,18 +1559,17 @@ bool Window::stream_arena(std::string& err) {
     }
     const double used = (double) cx_->allocated();
     // what macOS gives now without paging anything out (arena_avail: free, purgeable, the clean file cache; not other
-    // programs' inactive memory, freed only by compressing or swapping it)
+    // programs' inactive memory, freed only by compressing or swapping it) - mac_memory.hpp's page counts, the one sampler
     auto avail_now = [&]() -> double {
-        vm_statistics64_data_t vs;
-        mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
-        if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vs, &cnt) == KERN_SUCCESS) {
-            const double pg = (double) vm_page_size;
-            return arena_avail(vs.free_count * pg, vs.purgeable_count * pg, vs.inactive_count * pg, vs.speculative_count * pg,
-                               vs.external_page_count * pg);
+        strata::platform::MacVmPages vp;
+        if (strata::platform::mac_vm_pages(vp)) {
+            const double pg = (double) vp.page;
+            return saguaro::mem::arena_avail((double) vp.free * pg, (double) vp.purgeable * pg, (double) vp.inactive * pg,
+                                             (double) vp.speculative * pg, (double) vp.file_backed * pg);
         }
         return (double) phys - (double) cx_->allocated();
     };
-    ArenaMem am;   // arena_budget.h: the rule, testable
+    saguaro::mem::ArenaMem am;   // mac_facts.hpp: the rule, testable
     am.phys = (double) phys;
     am.working_set = (double) cx_->recommended_working_set();
     am.allocated = used;
@@ -1586,9 +1586,9 @@ bool Window::stream_arena(std::string& err) {
     if (const char* e = std::getenv("SAGUARO_METAL_KEEP_FREE_GB")) am.keep_gb = std::atof(e);
     if (const char* e = std::getenv("SAGUARO_METAL_ARENA_GB")) am.arena_gb = std::atof(e);
     if (const char* e = std::getenv("SAGUARO_METAL_LEAVE_SHARE")) am.leave_share = std::atof(e);   // for measuring; the default is kLeaveShare
-    const double keep = arena_keep(am);
+    const double keep = saguaro::mem::arena_keep(am);
     const double avail = am.available;
-    double budget = arena_budget(am);
+    double budget = saguaro::mem::arena_budget(am);
     if (budget < 2 * gb) {
         std::fprintf(stderr, "strata metal stream: only %.1f GB left for the expert arena (the GPU working set %.1f GB, RAM %.1f GB, "
                              "%.1f GB allocated): expect a low hit rate\n", budget / gb, cx_->recommended_working_set() / gb,
@@ -1602,8 +1602,8 @@ bool Window::stream_arena(std::string& err) {
                          "RAM %.1f GB (%.1f GB available, %.1f GB kept for macOS), GPU working set %.1f GB\n", used / gb,
                  pm0.footprint / gb, pm0.rss / gb, phys / gb, avail / gb, keep / gb, cx_->recommended_working_set() / gb);
     {   // the planned total: arena + the Metal buffers (or the process's own count when it is more) + the n-gram table's
-        // reserve, against the cap (arena_budget.h: footprint_cap)
-        const FootprintPlan fp = footprint_plan(am, budget);
+        // reserve, against the cap (mac_facts.hpp: footprint_cap)
+        const saguaro::mem::FootprintPlan fp = saguaro::mem::footprint_plan(am, budget);
         std::fprintf(stderr, "strata metal stream: planned resident footprint %.1f GB = arena %.1f + %.1f held before it + %.1f "
                              "reserved for the n-gram table; cap %.1f GB = the lesser of the GPU working set %.1f GB and the RAM "
                              "%.1f GB less %.1f GB left to macOS and its file cache%s\n",
@@ -1618,9 +1618,9 @@ bool Window::stream_arena(std::string& err) {
     bool minimal = false;   // the arena's least layout (the min slots) is not shrunk further: it goes ahead, filled in steps
     for (int tries = 0;; ++tries) {
         const double planned = budget;
-        std::function<uint64_t()> recheck = [&]() -> uint64_t { return (uint64_t) arena_shrink(am, planned, avail_now()); };
+        std::function<uint64_t()> recheck = [&]() -> uint64_t { return (uint64_t) saguaro::mem::arena_shrink(am, planned, avail_now()); };
         if (st_->make_arena(*cx_, (uint64_t) budget, prof, pg_on ? NEXP + 64 : 64, err, minimal ? std::function<uint64_t()>() : recheck,
-                            [&](uint64_t step) { return arena_grow(am, avail_now(), (double) step); }))
+                            [&](uint64_t step) { return saguaro::mem::arena_grow(am, avail_now(), (double) step); }))
             break;
         if (st_->shrink_to() == 0 || tries == 4) return false;
         if ((double) st_->shrink_to() + 64.0 * (1 << 20) >= budget) minimal = true;   // no smaller layout than this one
@@ -1632,10 +1632,10 @@ bool Window::stream_arena(std::string& err) {
     if (pg_on && !prompt_gemm_init(err)) return false;
     {   // what the process really holds now, against the plan and the cap (a number that disagrees is a bug in the count)
         const ProcMem pm1 = proc_mem();
-        const double cap = footprint_cap(am);
+        const double cap = saguaro::mem::footprint_cap(am);
         std::fprintf(stderr, "strata metal stream: resident footprint after the fill: the process holds %.1f GB (%.1f GB resident), "
                              "planned %.1f GB, cap %.1f GB%s\n", pm1.footprint / gb, pm1.rss / gb,
-                     footprint_plan(am, (double) st_->arena_used_bytes()).total / gb, cap / gb,
+                     saguaro::mem::footprint_plan(am, (double) st_->arena_used_bytes()).total / gb, cap / gb,
                      pm1.footprint > cap ? " - OVER THE CAP" : "");
     }
     g_stream_window = this;
@@ -1899,7 +1899,7 @@ bool Window::add_slots(const std::vector<strata::core::SessionState*>& ss, std::
     // (kv_resize makes them anew at the grown size beside the old ones, so twice the largest slot's), and past the
     // engine's own footprint cap the K/V grows anyway - macOS compresses and swaps for it, slower, not stopped.
     const double gb = 1e9, per = (double) kv_cell_bytes(), slot = (double) max_cells_ * per;
-    const double all = slot * (double) slots_.size(), fcap = footprint_cap(kv_mem());
+    const double all = slot * (double) slots_.size(), fcap = saguaro::mem::footprint_cap(kv_mem());
     const size_t probe = (size_t) (all + slot);
     void* p = mmap(nullptr, probe, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (p == MAP_FAILED) {
@@ -3313,14 +3313,14 @@ bool Window::prompt_chunk(const int32_t* tokens, int Tn, int64_t pos0, std::stri
 
 // ---------------------------------------------------------------------------------------------- the elastic K/V
 namespace {
-// what macOS gives now without paging anything out (arena_budget.h: arena_avail)
+// what macOS gives now without paging anything out: mac_memory.hpp's page counts (the one sampler) under
+// mac_facts.hpp's arena_avail.  The window's own host_statistics64 copy is deleted (MU-5).
 double mac_avail_now() {
-    vm_statistics64_data_t vs;
-    mach_msg_type_number_t cnt = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vs, &cnt) != KERN_SUCCESS) return 0;
-    const double pg = (double) vm_page_size;
-    return arena_avail(vs.free_count * pg, vs.purgeable_count * pg, vs.inactive_count * pg, vs.speculative_count * pg,
-                       vs.external_page_count * pg);
+    strata::platform::MacVmPages vp;
+    if (!strata::platform::mac_vm_pages(vp)) return 0;
+    const double pg = (double) vp.page;
+    return saguaro::mem::arena_avail((double) vp.free * pg, (double) vp.purgeable * pg, (double) vp.inactive * pg,
+                                     (double) vp.speculative * pg, (double) vp.file_backed * pg);
 }
 }  // namespace
 
@@ -3415,11 +3415,11 @@ void Window::kv_fit(int64_t cells, bool trim) {
 // answered grew past the engine's footprint cap; a batch slot that took a 259-token conversation kept its 262144 cells.
 // Now the host asks kv_short at a request's start and on its idle tick, and an idle conversation's slot gives back.
 bool Window::kv_short(int64_t want, std::string& why) {
-    const ArenaMem am = kv_mem();
+    const saguaro::mem::ArenaMem am = kv_mem();
     const int64_t to = want > s_->cap ? std::min<int64_t>(max_cells_, (want + kKvStep - 1) / kKvStep * kKvStep) : s_->cap;
     const double gb = 1e9, grow = (double) (to - s_->cap) * (double) kv_cell_bytes(), foot = proc_mem().footprint;
     const MemPressure mp = mem_pressure();
-    if (!kv_idle_give(am, foot, grow, mp.level)) return false;
+    if (!saguaro::mem::kv_idle_give(am, foot, grow, mp.level)) return false;
     char b[160];
     if (foot + grow > footprint_cap(am))
         std::snprintf(b, sizeof b, "the engine holds %.1f GB of the %.1f GB it plans by%s", foot / gb, footprint_cap(am) / gb,
@@ -3440,7 +3440,7 @@ uint64_t Window::kv_give() {
 }
 
 void Window::kv_take(int64_t cells) {
-    const int64_t to = kv_take_cap(s_->cap, cells, std::min<int64_t>(max_cells_, kKvFirst), kKvStep, max_cells_);
+    const int64_t to = saguaro::mem::kv_take_cap(s_->cap, cells, std::min<int64_t>(max_cells_, kKvFirst), kKvStep, max_cells_);
     if (to >= s_->cap) return;
     s_->shrink_to = -1;
     kv_resize(to);   // (keeps the cells below `to` it holds: a conversation returning to its slot keeps its start)
@@ -3451,22 +3451,22 @@ void Window::kv_take(int64_t cells) {
 // stock Qwen4 configs have, is its size whatever macOS keeps); at a request that fits only above macOS's keep
 void Window::arena_regrow(const char* when, bool trimmed) {
     if (!stream_ || st_->given_bytes() == 0) return;
-    ArenaMem am = kv_mem();
+    saguaro::mem::ArenaMem am = kv_mem();
     if (const char* e = std::getenv("SAGUARO_METAL_ARENA_GB"); e && trimmed) am.arena_gb = std::atof(e);
     int n = 0;
-    const uint64_t back = st_->grow_back([&](uint64_t b) { return arena_grow(am, mac_avail_now(), (double) b); }, &n);
+    const uint64_t back = st_->grow_back([&](uint64_t b) { return saguaro::mem::arena_grow(am, mac_avail_now(), (double) b); }, &n);
     if (back > 0)
         std::fprintf(stderr, "strata metal stream: the expert arena grew back %.2f GB (%d slots) - %s; the arena is %.2f GB now%s\n",
                      back / 1e9, n, when, st_->arena_used_bytes() / 1e9,
                      st_->given_bytes() ? " (the rest when macOS has the memory)" : "");
 }
 
-// kv_room's and the arena's give-way rule: the RAM, SAGUARO_METAL_KEEP_FREE_GB (arena_budget.h: arena_keep)
-ArenaMem Window::kv_mem() const {
+// kv_room's and the arena's give-way rule: the RAM, SAGUARO_METAL_KEEP_FREE_GB (mac_facts.hpp: arena_keep)
+saguaro::mem::ArenaMem Window::kv_mem() const {
     uint64_t phys = 0;
     size_t len = sizeof phys;
     sysctlbyname("hw.memsize", &phys, &len, nullptr, 0);
-    ArenaMem am;
+    saguaro::mem::ArenaMem am;
     am.phys = (double) phys;
     am.working_set = (double) cx_->recommended_working_set();
     unsigned long long pages = 0;   // (footprint_cap's file-cache floor, as stream_arena reads it)
@@ -3506,7 +3506,7 @@ std::string Window::footprint_parts(double foot) const {
 // figures.  The K/V at the configured context is the window's own load line's figure (add_slots: slots x
 // max_cells x kv_cell_bytes); `held`/`per_slot` are the K/V buffer bytes the window holds now - vram_parts'
 // kv, per slot, the drafting slots' drafter sets attributed to the slot that drafts - and `available`/`keep`
-// are the memory guard's own: mac_avail_now (arena_budget.h's arena_avail) less its floor (arena_keep +
+// are the memory guard's own: mac_avail_now (mac_facts.hpp's arena_avail) less its floor (arena_keep +
 // arena_ple_reserve, kv_room's rule).  known: the reading succeeded (mac_avail_now's 0 is its failure).
 void Window::ctx_figures(CtxFigures& f) const {
     f.cells = (uint64_t) std::max<int64_t>(max_cells_, 0);
@@ -3525,7 +3525,7 @@ void Window::ctx_figures(CtxFigures& f) const {
         f.per_slot[i] = n;
         f.held += n;
     }
-    const ArenaMem am = kv_mem();
+    const saguaro::mem::ArenaMem am = kv_mem();
     f.available = mac_avail_now();
     f.keep = arena_keep(am) + arena_ple_reserve(am);
     f.known = f.available > 0;
@@ -3542,9 +3542,9 @@ bool Window::kv_room(int64_t want, int64_t* room, std::string& why) {
         arena_regrow("a request that fits the K/V", false);
         return true;
     }
-    // the memory the K/V may still take: what macOS gives now less what it keeps (arena_budget.h's rule)
-    const ArenaMem am = kv_mem();
-    const double keep = arena_keep(am) + arena_ple_reserve(am);
+    // the memory the K/V may still take: what macOS gives now less what it keeps (mac_facts.hpp's rule)
+    const saguaro::mem::ArenaMem am = kv_mem();
+    const double keep = saguaro::mem::arena_keep(am) + saguaro::mem::arena_ple_reserve(am);
     double avail = mac_avail_now(), spare = std::max(0.0, avail - keep);
     if (s_->cap + (int64_t) (spare / per) < want) {   // the pooled park blocks first: freed RAM nobody counts
         const size_t t = strata::core::parked_block_pool_trim(0);
@@ -3558,11 +3558,11 @@ bool Window::kv_room(int64_t want, int64_t* room, std::string& why) {
     // Ken 12-13: "the engine should give way for KV when needed, speeds can reduce from more offloading to ram or ssd, but
     // things shouldn't stop working when resources get scarce."  What is short of macOS's keep once the engine gave way
     // was taken by other programs: the K/V grows anyway while the engine's own anonymous memory stays under the cap it
-    // planned itself by (arena_budget.h: footprint_cap - the lesser of the GPU working set and the RAM less macOS's keep),
+    // planned itself by (mac_facts.hpp: footprint_cap - the lesser of the GPU working set and the RAM less macOS's keep),
     // and macOS finds the bytes by paging other programs out and dropping the mapped model's clean pages (re-read from the
     // SSD: slower, not stopped).  Only a K/V that does not fit beside the engine's own buffers under that cap is refused.
     // The cells past `used` are lazily backed (alloc_lazy), not yet in the footprint: they are counted as new.
-    const double fcap = footprint_cap(am);
+    const double fcap = saguaro::mem::footprint_cap(am);
     auto hard_room = [&](double foot) {
         return std::min<int64_t>(cap, std::min(s_->cap, s_->used) + (int64_t) (std::max(0.0, fcap - foot) / per));
     };
@@ -3659,7 +3659,7 @@ uint64_t ple_auto_window_bytes() {
     uint64_t phys = 0;
     size_t len = sizeof phys;
     sysctlbyname("hw.memsize", &phys, &len, nullptr, 0);
-    ArenaMem am;
+    saguaro::mem::ArenaMem am;
     am.phys = (double) phys;
     am.working_set = (double) cx.recommended_working_set();
     am.proc_footprint = proc_mem().footprint;
@@ -3667,7 +3667,7 @@ uint64_t ple_auto_window_bytes() {
     if (const char* e = std::getenv("SAGUARO_METAL_KEEP_FREE_GB")) am.keep_gb = std::atof(e);
     if (const char* e = std::getenv("SAGUARO_METAL_ARENA_GB")) am.arena_gb = std::atof(e);
     if (const char* e = std::getenv("SAGUARO_METAL_LEAVE_SHARE")) am.leave_share = std::atof(e);
-    return am.available > 0 ? (uint64_t) arena_budget(am) : 0;
+    return am.available > 0 ? (uint64_t) saguaro::mem::arena_budget(am) : 0;
 }
 // the serve loop's QUIT ends with _Exit (no atexit): a streamed arena's report and learned profile first
 void stream_exit() {

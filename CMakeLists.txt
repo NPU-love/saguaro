@@ -537,6 +537,14 @@ if(MAYA_BUILD_TESTS)
   target_include_directories(mem_reconcile_test PRIVATE runtime/mem/include)
   target_link_libraries(mem_reconcile_test PRIVATE maya_warnings)
   add_test(NAME mem_reconcile_test COMMAND mem_reconcile_test)
+  # mu-5-mac-facts (1.4 P3 item 17; DESIGN-metal-unify MU-5): the Mac arena-budget arithmetic - keep-free, the
+  # footprint cap, the pressure hysteresis, the stepped fill - moved out of the Metal tree (engine/arena_budget.h)
+  # into runtime/mem/platform/mac_facts.hpp, pure over plain inputs; its test (the sizes of the Macs the rule was
+  # measured on) runs here on CPU (no GPU, no Metal, no macOS - the policy is Linux-tested)
+  add_executable(mac_facts_test runtime/mem/tests/mac_facts_test.cpp)
+  target_include_directories(mac_facts_test PRIVATE runtime/mem)
+  target_link_libraries(mac_facts_test PRIVATE maya_warnings)
+  add_test(NAME mac_facts_test COMMAND mac_facts_test)
   # p3-broker-lib: the give-way library (MEM-5, MEM-7, MEM-9, MEM-12; D-002, D-008, D-031): the Evictable
   # interface and the Broker over the compiled give-way table (config::kGiveWayOrder, read never retyped),
   # the order's pin (MEM-7: "The order is pinned by a test") and the broker's CPU test
@@ -2663,7 +2671,7 @@ if(MAYA_BUILD_TESTS)
   add_test(NAME pressure_test COMMAND pressure_test)
   set_tests_properties(pressure_test PROPERTIES TIMEOUT 120)
   # 1.4 P3 item 19 / MU-3 (ref/DESIGN-metal-unify.md 4's "macOS pressure", 6's MU-3 row; ref/SPEC-saguaro.md
-  # MEM-9, MEM-14): the Mac pressure path's CPU test - the pure decision table (arena_budget.h's
+  # MEM-9, MEM-14): the Mac pressure path's CPU test - the pure decision table (runtime/mem/platform/mac_facts.hpp's
   # pressure_step / pressure_regrow_fits restated: warn 1.5 GB, critical half the pool in use, the 2 s
   # same-level window, the share-rising counted rule, the 10 s hold and the hysteresis regrow room) and
   # the monitor's Mac beat over RECORDED Mac-like sample sequences (pressure rising, a game starting,

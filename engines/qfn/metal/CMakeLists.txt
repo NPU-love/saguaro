@@ -155,7 +155,10 @@ target_compile_options(strata_metal_host PRIVATE -Wno-unused-parameter -Wno-depr
 target_link_libraries(strata_metal_host PUBLIC strata_gpu_metal ggml-cpu ggml-base)
 
 add_library(strata_metal_kernels STATIC ${SAGUARO_METAL_ENGINE_SOURCES})
-target_include_directories(strata_metal_kernels PRIVATE src ${SAGUARO_ROOT}/third_party/ggml)
+# MU-5 (1.4 P3 item 17): the arena-budget rule's new home - runtime/mem/platform/mac_facts.hpp, moved out of
+# src/engine/arena_budget.h; window.cpp and stream.cpp include it as "platform/mac_facts.hpp"
+target_include_directories(strata_metal_kernels PRIVATE src ${SAGUARO_ROOT}/third_party/ggml
+                           ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem)
 target_compile_definitions(strata_metal_kernels PRIVATE
   SAGUARO_GGML_COMMON_DEFAULT="${GGML_COMMON}" SAGUARO_METAL_KERNELS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/kernels"
   SAGUARO_METAL_ENGINE_KERNELS_DEFAULT="${CMAKE_CURRENT_SOURCE_DIR}/src/engine/msl"
@@ -176,9 +179,9 @@ add_executable(strata ${S}/program/generate.cpp ${S}/program/evict_conversations
 # include path crosses the trees ("strata_fmt/sf_json.h")
 target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../src")
 # P3 (p3-plan-at-load; CTX-3a): the plan at load's Metal facts read the engine's own macOS keep-free
-# (arena_budget.h's arena_keep - the one place that formula lives), so the plan's OS allowance cannot
-# drift from what the engine actually keeps beside macOS
-target_include_directories(strata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
+# (mac_facts.hpp's arena_keep - the one place that formula lives; MU-5 moved it from src/engine/arena_budget.h
+# to runtime/mem/platform/), so the plan's OS allowance cannot drift from what the engine actually keeps beside macOS
+target_include_directories(strata PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/mem)
 # p3-evict-conversations: the conversations' evictables read the compiled give-way table from the top
 # tree's include/ (the same crossing the CUDA / HIP build makes)
 target_include_directories(strata PRIVATE "${SAGUARO_ROOT}/../../include")

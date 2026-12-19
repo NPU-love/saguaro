@@ -1,5 +1,10 @@
-// metal/src/engine/arena_budget.h - how big the SSD-streaming expert arena may be (stream.h), and how much the engine may
-// hold resident in all, as plain arithmetic so it can be tested without a Mac (metal/tests/arena_budget_test.cpp).
+// runtime/mem/platform/mac_facts.hpp - how big the SSD-streaming expert arena may be, and how much the engine may
+// hold resident in all, as plain arithmetic so it can be tested without a Mac (runtime/mem/tests/mac_facts_test.cpp,
+// in the Linux ctest suite).  Moved here from the Metal tree's engine/arena_budget.h by 1.4 P3 item 17 (MU-5):
+// the rule is the engine's memory policy, not Metal's - the Metal tree (window.cpp, stream.cpp, generate.cpp's
+// Metal facts read) calls it, and the pressure path's config (MU-3) will take pressure_step / pressure_regrow_fits
+// from here.  Pure functions over plain inputs (RAM, working set, footprint, pressure level): no Metal, no Apple
+// APIs, no env reads - the callers read their SAGUARO_METAL_* knobs into the struct's fields and pass them in.
 //
 // The arena is anonymous memory the GPU needs resident while a command buffer runs.  It must leave room for macOS and the
 // desktop, and for the other big memory the engine itself uses while it runs:
@@ -32,7 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace strata::metal_engine {
+namespace saguaro::mem {
 
 struct ArenaMem {
     double phys = 0;          // bytes of RAM
@@ -232,4 +237,4 @@ inline size_t arena_fill_plan(const ArenaMem& m, const double* cost, size_t n, d
     return i;
 }
 
-}  // namespace strata::metal_engine
+}  // namespace saguaro::mem

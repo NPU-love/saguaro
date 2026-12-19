@@ -84,7 +84,7 @@ void window_kv_take(const strata::core::SessionState* ss, int64_t cells);
 #include "strata/core/numa_place.hpp"      // p3-plan-at-load (CTX-3a): the card's NUMA node (device_numa_node)
 #if defined(SAGUARO_GPU_METAL)
 #include <sys/sysctl.h>                    // p3-plan-at-load (CTX-3a): iogpu.wired_limit_mb, the raised wired limit
-#include "arena_budget.h"   // p3-plan-at-load (CTX-3a): the engine's own macOS keep-free (arena_keep), the Metal pool's OS allowance
+#include "platform/mac_facts.hpp"   // p3-plan-at-load (CTX-3a): the engine's own macOS keep-free (arena_keep), the Metal pool's OS allowance (MU-5: the rule moved here from engine/arena_budget.h)
 #endif
 #include "overrides.hpp"   // PLAN-p3-conv-owned-kv item 2: SAGUARO_OVERRIDE's gates (CFG-2/CFG-3) - the one sanctioned read of the name
 #include "slot_binding.hpp"   // PLAN-p3-conv-owned-kv item 2: the K/V binding's verdict (PERF-7) + the binding=copy|remap override
@@ -3362,7 +3362,7 @@ bool engine_lock_ops(saguaro::platform::LockOps& ops) {
 
 #if defined(SAGUARO_GPU_METAL)
 /// The Metal facts (CTX-3a's three figures, read at load): the pool (hw.memsize - the RAM IS the pool,
-/// counted once), the OS allowance (the engine's own macOS keep-free, arena_budget.h's arena_keep - the one
+/// counted once), the OS allowance (the engine's own macOS keep-free, mac_facts.hpp's arena_keep - the one
 /// place that formula lives, so the plan cannot drift from what the engine keeps beside macOS), the
 /// recommended working set (the Metal runtime's mem_get_info total IS recommendedMaxWorkingSetSize) and
 /// the raised iogpu.wired_limit_mb (0 = not raised, the term does not bind).
@@ -3371,7 +3371,7 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     if (!strata::platform::mac_host_memory(hm)) return false;
     size_t free_b = 0, total_b = 0;
     if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) { (void) cudaGetLastError(); return false; }
-    strata::metal_engine::ArenaMem am;
+    saguaro::mem::ArenaMem am;
     am.phys = (double) hm.total;
     const char* keep = std::getenv("SAGUARO_METAL_KEEP_FREE_GB");
     am.keep_gb = keep != nullptr && keep[0] != '\0' ? std::atof(keep) : -1.0;
@@ -3380,7 +3380,7 @@ bool probe_metal_facts(saguaro::mem::MachineFacts& facts) {
     if (sysctlbyname("iogpu.wired_limit_mb", &wired_mib, &len, nullptr, 0) != 0 || wired_mib <= 0) wired_mib = 0;
     saguaro::mem::MetalFacts m;
     m.pool_bytes = hm.total;
-    m.os_allowance_bytes = (uint64_t) strata::metal_engine::arena_keep(am);
+    m.os_allowance_bytes = (uint64_t) saguaro::mem::arena_keep(am);
     m.recommended_max_working_set_bytes = total_b;
     m.wired_limit_bytes = strata::core::parse_wired_limit_mib(std::to_string(wired_mib));
     facts.metal = m;
