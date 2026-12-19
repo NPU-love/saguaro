@@ -7465,6 +7465,9 @@ int main(int argc, char** argv) {
     strata::core::qsa_set_host_elastic_main(false);   // (the slots' own rule decides theirs)
     strata::core::qsa_set_vram_elastic_main(false);
     const uint64_t kv_host_solo = strata::core::qsa_kv_host_bytes();   // the solo session's host K/V, every stage
+    // paul-oom-140b6 round 2: one conversation's whole-context host K/V (the solo session's reservation - the slots
+    // are carved alike): the size of a turn's host image of the live conversation, which the host guarantee counts
+    const uint64_t kv_host_one_conv = strata::core::qsa_kv_host_reserved_bytes();
     // --batch: every stage carves o.batch more sessions like its own (same layer range and context), one per
     // slot of the batch windows.  Before the expert cache is sized, so `--expert-cache auto` leaves them room.
     // Recommend, never force: a count the engine cannot run is said and adjusted (or batching left off) - the
@@ -9192,11 +9195,17 @@ int main(int argc, char** argv) {
         uint64_t got = 0;
         {   // paul-oom-140b6: first the park pool's idle blocks - freed parks' 16 MiB segments kept mapped for the next
             // park (up to SAGUARO_PARK_POOL_MIB, 8 GiB): RAM nobody holds, which only the pressure tick trimmed before
+            // round 2: counted as the RAM `available` really gained across the trim (measured_give) - a claim
+            // the host never saw must not stand in for the tier's give
+            const auto before = strata::core::available_host_bytes();
             const size_t pooled = strata::core::parked_block_pool_trim(0);
             if (pooled > 0) {
-                got += pooled;
+                const uint64_t real = strata::core::host_grow::measured_give(
+                        before, strata::core::available_host_bytes(), pooled);
+                got += real;
                 std::fprintf(stderr, "saguaro: KV streaming: the park pool gives %.2f GiB of idle blocks back to a growing "
-                                     "conversation's K/V\n", (double) pooled / 1073741824.0);
+                                     "conversation's K/V (%.2f GiB of RAM came back)\n", (double) pooled / 1073741824.0,
+                             (double) real / 1073741824.0);
             }
             if (got >= bytes) return got;
         }
@@ -12009,7 +12018,8 @@ int main(int argc, char** argv) {
                 const auto rd = strata::core::sample_host_memory();
                 const uint64_t reserved = strata::core::qsa_kv_host_reserved_bytes();
                 const uint64_t backed = strata::core::qsa_kv_host_bytes();
-                const uint64_t growth = reserved > backed ? reserved - backed : 0;
+                // (round 2: + one turn's host image of the conversation at the whole context - the guarantee's term)
+                const uint64_t growth = (reserved > backed ? reserved - backed : 0) + kv_host_one_conv;
                 const uint64_t reserve = rd ? strata::core::host_grow::reserve_bytes(rd->limit) : 0;
                 const uint64_t cap = strata::core::host_grow::tier_register_cap(
                         (uint64_t) o.resident_budget, rd ? std::optional<uint64_t>(rd->available) : std::nullopt,
@@ -12021,7 +12031,7 @@ int main(int argc, char** argv) {
                 setenv("SAGUARO_PARTIAL_PIN_GIB", v, 0);
                 std::fprintf(stderr, "saguaro generate: elastic K/V host copy: the expert RAM tier registers its hottest %s "
                                      "of %.1f GiB for the GPU: %.2f GiB of RAM available less the K/V copies' growth to "
-                                     "--max-context %lld (%.2f GiB) and the host reserve (%.2f GiB, D-019); the rest can "
+                                     "--max-context %lld with one turn's image (%.2f GiB) and the host reserve (%.2f GiB, D-019); the rest can "
                                      "give way to the growing conversations (SAGUARO_PARTIAL_PIN_GIB sets it)%s\n",
                              std::getenv("SAGUARO_PARTIAL_PIN_GIB"), gib, rd ? (double) rd->available / 1073741824.0 : 0.0,
                              (long long) o.max_context, (double) growth / 1073741824.0, (double) reserve / 1073741824.0,
@@ -17588,6 +17598,29 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  "drafts accepted %lld of %lld\n",
                          b, fin, (long long) sl.produced, ms, ms > 0 ? 1000.0 * (double) sl.produced / ms : 0.0,
                          (long long) sl.draft_acc, (long long) sl.draft_off);
+            // paul-oom-140b6 round 2: the host RAM ledger at every answer's end - what the process holds anonymously
+            // (/proc/self/status RssAnon) against the holders the engine names; "other" is what no holder explains
+            // (the Paul gate of 12-18 lost ~34 KiB a cell there and no line said where)
+            if (FILE* f = std::fopen("/proc/self/status", "r")) {
+                char ln[256];
+                unsigned long long anon_kib = 0;
+                while (std::fgets(ln, sizeof ln, f) != nullptr)
+                    if (std::sscanf(ln, "RssAnon: %llu kB", &anon_kib) == 1) break;
+                std::fclose(f);
+                const uint64_t tier_b = srcp != nullptr ? srcp->resident_ram_bytes() : 0;
+                const uint64_t anon = (uint64_t) anon_kib << 10, kv = strata::core::qsa_kv_host_bytes();
+                const uint64_t pool = strata::core::parked_block_pool_held(), cache = conversations.bytes();
+                const uint64_t named = kv + tier_b + pool + cache;
+                const auto avail = strata::core::available_host_bytes();
+                if (anon_kib > 0)
+                    std::fprintf(stderr, "saguaro batch: host RAM ledger: %.2f GiB anonymous: the K/V copies %.2f, the "
+                                         "expert RAM tier %.2f, the park pool %.2f, the conversation cache %.2f, other "
+                                         "%.2f GiB; %.2f GiB available, slot %d at %zu tokens\n",
+                                 (double) anon / 1073741824.0, (double) kv / 1073741824.0, (double) tier_b / 1073741824.0,
+                                 (double) pool / 1073741824.0, (double) cache / 1073741824.0,
+                                 (double) (anon > named ? anon - named : 0) / 1073741824.0,
+                                 avail ? (double) *avail / 1073741824.0 : -1.0, b, sl.ids.size());
+            }
         };
         // the Monitor's STAT line while the batch windows run (the same format the maya engines print and the server's
         // tiers parser reads): at most once a second, over what was decoded since the last line - the engine-wide
@@ -18003,6 +18036,7 @@ vs.d_skip_usage = gs.d_skip_usage;
         // refuses under it), at every holder's whole-context bytes a cell.  The card lines below print the smaller
         // of their own bound and this one: the printed guaranteed context is what the machine holds.
         int64_t host_guaranteed = o.max_context;
+        uint64_t host_per_cell = 0;   // (round 2: the take-back's cap below)
         if (o.serve && o.max_context > 0) {
             const auto rd = strata::core::sample_host_memory();
             const uint64_t reserved = strata::core::qsa_kv_host_reserved_bytes();
@@ -18012,17 +18046,22 @@ vs.d_skip_usage = gs.d_skip_usage;
                 const uint64_t pool_give = strata::core::parked_block_pool_held();
                 const uint64_t reserve = strata::core::host_grow::reserve_bytes(rd->limit);
                 host_guaranteed = (int64_t) strata::core::host_grow::guaranteed_cells(
-                        rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve);
+                        rd->available, tier_give + pool_give, backed, reserved, (uint64_t) o.max_context, reserve,
+                        kv_host_one_conv);
+                const uint64_t per_cell_h = strata::core::host_grow::per_cell_bytes(reserved, kv_host_one_conv,
+                                                                                   (uint64_t) o.max_context);
+                host_per_cell = per_cell_h;
                 std::fprintf(stderr, "saguaro generate: host RAM: the guaranteed context is %lld of the configured %lld "
                                      "cells: %.2f GiB available + %.2f GiB a grow's give-way frees (the expert RAM tier's "
                                      "unregistered %.2f GiB, the park pool's %.2f GiB) + %.2f GiB the K/V copies pin now, "
                                      "less the host reserve %.2f GiB (D-019), at %.1f KiB a cell (every session holder's "
-                                     "copy)\n",
+                                     "copy %.1f KiB + one turn's host image of the conversation %.1f KiB)\n",
                              (long long) host_guaranteed, (long long) o.max_context,
                              (double) rd->available / 1073741824.0, (double) (tier_give + pool_give) / 1073741824.0,
                              (double) tier_give / 1073741824.0, (double) pool_give / 1073741824.0,
                              (double) backed / 1073741824.0, (double) reserve / 1073741824.0,
-                             (double) reserved / (double) o.max_context / 1024.0);
+                             (double) per_cell_h / 1024.0, (double) reserved / (double) o.max_context / 1024.0,
+                             (double) kv_host_one_conv / (double) o.max_context / 1024.0);
                 if (host_guaranteed < o.max_context)
                     std::fprintf(stderr, "saguaro generate: WARNING: host RAM: the configured --max-context %lld cannot be "
                                          "held in this machine's RAM beside the engine (the guaranteed context is %lld "
@@ -18033,6 +18072,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  (long long) std::max<int64_t>(host_guaranteed, 1));
             }
         }
+        int64_t box_guaranteed = host_guaranteed;   // (round 2: the smaller of every card's and the host's)
         if (eslots_on)
             for (size_t k = 0; k < bslot_ss.size(); ++k) {
                 if (bslot_ss[k].empty() || bslot_ss[k][0]->slot_cells < 0) continue;   // (lean slots: no VRAM budget)
@@ -18047,6 +18087,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                         ? std::max<int64_t>(1, (int64_t) ((double) need_ch * (double) G / (double) o.max_context)) : 0;
                 const int64_t card_guaranteed = per_cell > 0 ? ((int64_t) bt + givable) / per_cell : 0;
                 const int64_t guaranteed = std::min(card_guaranteed, host_guaranteed);   // (paul-oom-140b6: VRAM AND RAM)
+                box_guaranteed = std::min(box_guaranteed, guaranteed);
                 std::fprintf(stderr, "saguaro generate: CUDA%d: the guaranteed context is %lld of the configured "
                                      "%lld cells: the slot budget (%.0f MiB) and the expert cache's give-way room "
                                      "(%.0f MiB - every slot the cache can give; evicted experts compute from the RAM "
@@ -18064,6 +18105,10 @@ vs.d_skip_usage = gs.d_skip_usage;
                                  dev, (long long) o.max_context, (long long) guaranteed,
                                  (long long) std::max<int64_t>(guaranteed, 1));
             }
+        // paul-oom-140b6 round 2: the K/V holders' bytes at the printed guaranteed context - the expert RAM tier's
+        // take-back may not fill what the copies still need to reach it (host_grow::take_back_cap)
+        if (host_per_cell > 0 && box_guaranteed > 0)
+            strata::core::host_grow::need_at_guarantee_bytes().store((uint64_t) box_guaranteed * host_per_cell);
         // SAGUARO_DEBUG_SLOT_GUARD (round 10, manager card): the give-ways' LIVE crossing data.  A give of one
         // cache is checked against the OTHER one's region [lo, top) on the same cache (kvg's, CUDA0's, and each
         // card's gv band) plus the loan; both start from the same lend line, which is the suspected crossing.
@@ -26000,8 +26045,22 @@ vs.d_skip_usage = gs.d_skip_usage;
                     // background thread now, so the only re-pin work left on this thread is the ask - and should
                     // it ever hold the loop, the stall line says "expert re-pin" instead of the tick it rides in.
                     BatchStallPhase _repin(stall_watch, "expert re-pin");
-                    const uint64_t want = gb::tier_take_back_bytes(tier_live, src.tier_target_bytes(), mem,
-                                                                   park_lim, gb_lim);
+                    uint64_t want = gb::tier_take_back_bytes(tier_live, src.tier_target_bytes(), mem,
+                                                             park_lim, gb_lim);
+                    // paul-oom-140b6 round 2: never into the RAM the K/V copies still need to reach the printed
+                    // guaranteed context, nor into D-019's reserve (tier_register_cap's arithmetic, live)
+                    if (want > 0) {
+                        if (const auto rd = strata::core::sample_host_memory(); rd) {
+                            const uint64_t need = strata::core::host_grow::kv_need_left(
+                                    strata::core::host_grow::need_at_guarantee_bytes().load(),
+                                    strata::core::qsa_kv_host_bytes());
+                            want = strata::core::host_grow::take_back_cap(
+                                    want, tier_live, rd->available, need,
+                                    strata::core::host_grow::reserve_bytes(rd->limit));
+                        } else {
+                            want = 0;
+                        }
+                    }
                     if (want > 0 && src.take_back_request(want)) gb_last_take = now;
                 }
                 return;
