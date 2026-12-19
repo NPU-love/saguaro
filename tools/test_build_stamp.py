@@ -12,8 +12,8 @@ compile.  It pins the plan's item 4 and the mechanism items 1, 2 and 5 rest on:
     all (the plan: "differs (or is missing)") - is "rebuild" (a clean build dir), and an engine this version does
     not stamp, or an engine file built elsewhere, is "unknown" (the source-hash refresh answers as before);
   * --update with a mismatching stamp chooses the CLEAN rebuild on a fake build dir: saguaro-qfn's own build/qfn
-    folder is moved aside and deleted after a successful build, the shared-build/ engines rebuild with
-    --clean-first - on every backend (UPDATE 1: a stamp mismatch NEVER rebuilds incrementally, Metal and Intel
+    folder is moved aside and deleted after a successful build, the shared-build/ engines rebuild after a
+    clean of their own target (target_clean_step: `ninja -t clean <target>`, never --clean-first) - on every backend (UPDATE 1: a stamp mismatch NEVER rebuilds incrementally, Metal and Intel
     included);
   * the bench/card guard refuses the arms on a stamp that is not the tree's (item 5).
 
@@ -345,7 +345,7 @@ class CleanRebuildTest(unittest.TestCase):
                 self.assertEqual((verdict, target), ("rebuild", "maya-ds4"))
                 SG.stamp_clean_rebuild(cfg, target, expected)
 
-            # the shared build/ folder cannot be moved aside per engine: --clean-first drops the target's objects
+            # the shared build/ folder cannot be moved aside per engine: the target's own clean drops its outputs
             self.assertEqual(calls, [{"target": "maya-ds4", "clean": True}])
             self.assertFalse((build / "qfn.stamp-prev").exists())
 
@@ -402,7 +402,7 @@ class CleanRebuildTest(unittest.TestCase):
             self.assertEqual((build / "qfn" / "saguaro-qfn").read_text(), "new engine")
 
     def test_maya_metal_rebuilds_with_clean_first(self):
-        # (maya-metal shares build-metal/ with the other targets: --clean-first, the shared-folder equivalent)
+        # (maya-metal shares build-metal/ with the other targets: its target's own clean, the shared-folder equivalent)
         with tempfile.TemporaryDirectory(dir=_scratch_root()) as d:
             root = _fake_tree(Path(d))
             build = root / "build-metal"

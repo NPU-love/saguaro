@@ -123,7 +123,7 @@ class FakeInstall:
 
     def patches(self, built, fail=False, src="new"):
         """saguaro.py's globals pointed at this install; cmake replaced (the build recorded, or failing)."""
-        def fake_steps(conf, build_cmd, env, bat, nvcc=None):
+        def fake_steps(conf, build_cmd, env, bat, nvcc=None, clean=None):
             target = build_cmd[build_cmd.index("--target") + 1]
             if fail:
                 return "compiling"                      # (a failed build: cmake_steps returns its output)

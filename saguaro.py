@@ -1698,7 +1698,7 @@ def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: st
     """The Intel build of `target` in build-sycl/: CMake + Ninja with oneAPI's DPC++ compiler (icx on Windows, inside
     Visual Studio's environment; icpx on Linux), in the environment oneAPI's setvars gives.  The stamp keeps the
     runtime's folders (lib_dirs: the engine starts without setvars).  soft: an update's rebuild (refresh_engine).
-    clean (PLAN-build-stamp-1310 item 2): --clean-first drops the target's objects before building - the clean
+    clean (PLAN-build-stamp-1310 item 2): target_clean_step drops the target's outputs before building - the clean
     rebuild of the shared build-sycl/ folder (UPDATE 1: a stamp mismatch never rebuilds incrementally).
 
     oneMKL (the engine's product path where its libraries are found): the engine looks first in a folder `mkl`
@@ -1738,19 +1738,20 @@ def compile_engine_intel(pc: dict, llama: Path, src: str, soft=False, target: st
     jobs = max(1, min(8, (os.cpu_count() or 4) // 2))
     say(f"  Compiling Saguaro ({target}) for Intel Arc with {comp.name} ... (some minutes; the GPU's own compile of "
         "the kernels happens once more at the first start, about a minute)")
-    build = [cmake, "--build", str(BUILD), "--target", target] + (["--clean-first"] if clean else []) + \
-        ["-j", str(jobs)]
+    build = [cmake, "--build", str(BUILD), "--target", target, "-j", str(jobs)]
+    tclean = {"clean": target_clean_step(BUILD, target)} if clean else {}
     # (-U: oneMKL is looked for anew at every configure - a folder kept from an earlier build may have moved or
     #  gone with an update of oneAPI, and the build would stop at a library that is no longer there)
     conf += ["-UMAYA_MKL_*"]
     bad = cmake_steps(conf + [f"-DMAYA_SYCL_ONEMKL={'ON' if mkl else 'OFF'}"], build, env, "build-saguaro-intel.bat",
-                      vcvars=vcvars)
+                      vcvars=vcvars, **tclean)
     if bad and mkl:
         # (oneMKL's part may be what failed - another release of it than the compiler's: once more without it)
         warn("the build with oneMKL failed - compiling once more without it (Saguaro's own kernels; the compiler's "
              "reason is above)")
         mkl = None
-        bad = cmake_steps(conf + ["-DMAYA_SYCL_ONEMKL=OFF"], build, env, "build-saguaro-intel.bat", vcvars=vcvars)
+        bad = cmake_steps(conf + ["-DMAYA_SYCL_ONEMKL=OFF"], build, env, "build-saguaro-intel.bat", vcvars=vcvars,
+                          **tclean)
     if bad:
         if soft:
             fail("Saguaro's Intel engine changed with this update, and compiling it failed: the engine from before does "
@@ -3225,13 +3226,14 @@ def compile_engine(archs, gpu_ids, nvcc, host_compiler, llama: Path, src: str, s
     # nvcc takes 2-4 GB per job on the big kernels: half the threads, and no more jobs than RAM / 4 GB
     jobs = max(2, min((os.cpu_count() or 4) // 2, int(mem_gb()[0] // 4) or 2))
     fresh_qfn_build(BUILD / "qfn")        # (an engines/qfn cache of before the SAGUARO_* rename cannot re-configure)
-    # clean (PLAN-build-stamp-1310 item 2): --clean-first drops this target's objects before building, so a stamp
-    # mismatch rebuilds it with nothing stale to link - the shared build/ folder's equivalent of a clean build dir
-    # (saguaro-qfn's own build/qfn folder is moved aside by the caller instead: a whole folder, nothing stale).
-    build = [cmake, "--build", str(BUILD), "--target", target] + (["--clean-first"] if clean else []) + \
-        ["-j", str(jobs)]
+    # clean (PLAN-build-stamp-1310 item 2): this target's outputs and the objects built for it are dropped before
+    # building (target_clean_step - never the folder's whole clean, which takes the other engines with it), so a
+    # stamp mismatch rebuilds it with nothing stale to link - the shared build/ folder's equivalent of a clean build
+    # dir (saguaro-qfn's own build/qfn folder is moved aside by the caller instead: a whole folder, nothing stale).
+    build = [cmake, "--build", str(BUILD), "--target", target, "-j", str(jobs)]
     say("  Compiling the engine for " + ", ".join(f"sm_{x}" for x in archs) + " (a few minutes) ...")
-    stopped = cmake_steps(conf, build, env, "build-saguaro.bat", nvcc=nvcc)
+    stopped = cmake_steps(conf, build, env, "build-saguaro.bat", nvcc=nvcc,
+                          **({"clean": target_clean_step(BUILD, target)} if clean else {}))
     if stopped:
         return stop(stopped)
     # the targets compiled from this source for these GPUs (a GLM-5.3-Flash and a DeepSeek setup share build/)
@@ -3286,11 +3288,22 @@ def vs_env(env=None) -> dict:
     return env
 
 
+def target_clean_step(bdir: Path, target: str) -> list:
+    """The clean rebuild's clean of ONE target in a shared Ninja build folder: `ninja -t clean <target>` removes
+    that target's outputs and the files built to make them, nothing else.  Not `cmake --build --clean-first`: on
+    Ninja that is the folder's whole `clean`, and since the one-CMake build (engines/qfn is the top project's
+    <build>/qfn sub-build) it deleted saguaro-qfn and its libsaguaro_kq*.so whenever another engine of the folder
+    was rebuilt after it (v1.4.0-beta.5 on mangonel: "Cleaning... 301 files" by maya-ds4's rebuild)."""
+    ninja = venv_tool("ninja") or shutil.which("ninja") or "ninja"
+    return [ninja, "-C", str(bdir), "-t", "clean", target]
+
+
 def cmake_steps(conf, build, env, bat_name: str, vcvars=None, nvcc=None, what="the engine",
-                log="build-engine.log") -> str | None:
+                log="build-engine.log", clean=None) -> str | None:
     """CMake's configure, then its build (once more when that stops: it continues where it stopped).  None when both
-    worked, else what stopped.  On Windows both run in a .bat that first calls Visual Studio's vcvars64.bat - the
-    compiler's environment - the way Strata's setup.py builds there (cmake_build).  `nvcc` says which toolkit the
+    worked, else what stopped.  clean: a command run once between the configure and the build (target_clean_step:
+    the clean rebuild's clean of the one target - never again on the retry, which continues where it stopped).
+    On Windows all run in a .bat that first calls Visual Studio's vcvars64.bat - the compiler's environment - the way Strata's setup.py builds there (cmake_build).  `nvcc` says which toolkit the
     CUDA build uses: its release decides whether a VS 2026-only PC is usable (S.find_vcvars).
     The screen gets ONE line for the step (`what`: files done, time so far); the tools' own output goes to `log` in
     the install folder, whose last lines are printed when the step stops (S.BuildLog).  SAGUARO_BUILD_OUTPUT=full, or
@@ -3302,19 +3315,24 @@ def cmake_steps(conf, build, env, bat_name: str, vcvars=None, nvcc=None, what="t
         if vcvars is None:
             return "looking for Visual Studio's C++ compiler (the Build Tools with 'Desktop development with C++')"
         bat = ROOT / bat_name
-        bat.write_text(f'@echo off\r\ncall "{vcvars}" >nul\r\n{cmdline(conf)} || exit /b 3\r\n{cmdline(build)} && exit /b 0'
+        cl = f"{cmdline(clean)} || exit /b 4\r\n" if clean else ""
+        bat.write_text(f'@echo off\r\ncall "{vcvars}" >nul\r\n{cmdline(conf)} || exit /b 3\r\n{cl}{cmdline(build)} && exit /b 0'
                        '\r\necho   (the build stopped - trying it once more: it continues where it stopped)\r\n'
                        f'{cmdline(build)} || exit /b 4\r\n', encoding="utf-8")
         env = vs_env(env)
         if full:
             say(f"  > {bat}   (Visual Studio's environment, then:)")
             say("  > " + cmdline(conf))
+            if clean:
+                say("  > " + cmdline(clean))
             say("  > " + cmdline(build))
             rc = run(["cmd", "/c", str(bat)], env=env, check=False, echo=False).returncode
             return None if rc == 0 else "compiling" if rc == 4 else "configuring"
     if full:
         if run(conf, env=env, check=False).returncode != 0:
             return "configuring"
+        if clean and run(clean, env=env, check=False).returncode != 0:
+            return "compiling"
         if run(build, env=env, check=False).returncode != 0:
             say("  (the build stopped - trying it once more: it continues where it stopped)")
             if run(build, env=env, check=False).returncode != 0:
@@ -3324,11 +3342,14 @@ def cmake_steps(conf, build, env, bat_name: str, vcvars=None, nvcc=None, what="t
     stopped = "compiling"
     try:
         if bat is not None:
-            steps.file.write(f"> {bat}   (Visual Studio's environment, then:)\n> {cmdline(conf)}\n> {cmdline(build)}\n")
+            steps.file.write(f"> {bat}   (Visual Studio's environment, then:)\n> {cmdline(conf)}\n" +
+                             (f"> {cmdline(clean)}\n" if clean else "") + f"> {cmdline(build)}\n")
             rc = steps.run(["cmd", "/c", str(bat)], env=env)
             stopped = None if rc == 0 else "compiling" if rc == 4 else "configuring"
         elif steps.run(conf, env=env) != 0:
             stopped = "configuring"
+        elif clean and steps.run(clean, env=env) != 0:
+            stopped = "compiling"
         elif steps.run(build, env=env) == 0:
             stopped = None
         else:
@@ -3524,12 +3545,12 @@ def compile_engine_hip(pc: dict, llama: Path, src: str, soft=False, target: str 
     fresh_qfn_build(BUILD / "qfn")        # (an engines/qfn cache of before the SAGUARO_* rename cannot re-configure)
     say("  Compiling Saguaro for AMD " + ", ".join(pc["archs"]) + " ...")
     vcvars = S.find_vcvars(cuda=False) if WIN else None
-    # clean (PLAN-build-stamp-1310 item 2): --clean-first drops this target's objects before building (saguaro-qfn's
-    # own build/qfn folder is moved aside by the caller instead - a whole folder, nothing stale).
-    hip_build = [cmake, "--build", str(BUILD), "--target", target] + (["--clean-first"] if clean else []) + \
-        ["-j", str(jobs)]
+    # clean (PLAN-build-stamp-1310 item 2): this target's outputs are dropped before building (target_clean_step;
+    # saguaro-qfn's own build/qfn folder is moved aside by the caller instead - a whole folder, nothing stale).
+    hip_build = [cmake, "--build", str(BUILD), "--target", target, "-j", str(jobs)]
     if cmake_steps(conf, hip_build, env,
-                   "build-saguaro-hip.bat", vcvars=vcvars):
+                   "build-saguaro-hip.bat", vcvars=vcvars,
+                   **({"clean": target_clean_step(BUILD, target)} if clean else {})):
         if soft:
             # (not the engine compiled before: it is from the older source, and this version's server and config
             #  start it with settings it may not know or silently ignore - #805's start failed that way)
@@ -3624,7 +3645,7 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
                          clean: bool = False) -> dict | None:
     """`maya-metal` (GLM-5.3-Flash on ggml's Metal backend) in build-metal/; the commands are printed as they run.
     soft: an update's rebuild (refresh_engine) - a failure stops with the reason and says that the engine from before
-    is not started (#805).  clean (PLAN-build-stamp-1310 item 2): --clean-first drops the target's objects before
+    is not started (#805).  clean (PLAN-build-stamp-1310 item 2): target_clean_step drops the target's outputs before
     building - the shared build-metal/ folder's clean rebuild (saguaro-qfn's own build/qfn folder is moved aside by
     the caller instead)."""
     cmake = pick_cmake()
@@ -3641,9 +3662,8 @@ def compile_engine_metal(llama: Path, src: str, soft=False, target: str = "maya"
     stamp = BS.compute_stamp(ROOT, "maya-metal", stamp_opts)
     conf += [f"-DSAGUARO_BUILD_STAMP={stamp}"]
     say("  Compiling Saguaro for Apple Silicon (Metal) ... (a few minutes first time)")
-    if cmake_steps(conf, [cmake, "--build", str(BUILD), "--target", "maya-metal"] +
-                   (["--clean-first"] if clean else []) + ["-j", str(os.cpu_count() or 4)],
-                   dict(os.environ), ""):
+    if cmake_steps(conf, [cmake, "--build", str(BUILD), "--target", "maya-metal", "-j", str(os.cpu_count() or 4)],
+                   dict(os.environ), "", **({"clean": target_clean_step(BUILD, "maya-metal")} if clean else {})):
         if soft:
             # (the engine from before would run under this version's server and config: not started - #805)
             fail("Saguaro's Metal engine changed with this update, and compiling it failed: the engine from before does "
@@ -3913,7 +3933,7 @@ def rebuild_engine_target(cfg: dict, meta: dict, backend: str, src: str, llama: 
     """Compile `target` on the config's backend into the build folder, which the caller has made clean: `qfn_aside` -
     engines/qfn's own build folder was moved aside (the folder move IS the clean build), `fresh` - the whole folder
     was moved aside and is being configured fresh with Ninja (the generator migration: nothing stale to drop).
-    Otherwise --clean-first drops the target's own objects before compiling (PLAN-build-stamp-1310 item 2)."""
+    Otherwise target_clean_step drops the target's own outputs before compiling (PLAN-build-stamp-1310 item 2)."""
     if backend == "metal":
         if not (llama / "ggml" / "CMakeLists.txt").exists():
             fail(f"{target}'s Metal engine cannot be rebuilt from a clean build dir: llama.cpp's source "
@@ -3992,7 +4012,8 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str |
     fresh into its place, and the folder from before deleted once the build worked (put back when it did not - the
     update's rollback restores the engine and the stamp with it).  The top project's engines share their backend's
     build folder (build/, build-metal/, build-sycl/), which cannot be moved aside per engine without taking the
-    others with it: they rebuild with --clean-first, which drops the target's own objects before compiling.
+    others with it: they rebuild after `ninja -t clean <target>` (target_clean_step), which drops that target's own
+    outputs and objects - not --clean-first, which on Ninja is the whole folder's clean.
     A folder configured with another generator (BLD-1: a 1.3.x install's build-hip/ can hold Unix Makefiles or
     Visual Studio) is migrated first - moved aside whole, configured fresh with Ninja, every target that lived in
     it rebuilt, the folder from before deleted only after all of them built (put back when one did not).
@@ -4028,7 +4049,7 @@ def stamp_clean_rebuild(cfg: dict, target: str, expected: str | None, why: str |
         shutil.move(str(BUILD / "qfn"), str(aside))
     try:
         # (saguaro-qfn's own build/qfn was moved aside above when it is the target - the folder move IS the clean
-        #  build; the other engines rebuild with --clean-first, which drops their own objects before compiling)
+        #  build; the other engines rebuild after target_clean_step drops their own outputs and objects)
         rebuild_engine_target(cfg, meta, backend, src, llama, target, qfn_aside=aside is not None)
     except BaseException:
         if aside is not None and not (BUILD / "qfn").exists():
@@ -4372,6 +4393,55 @@ def engine_runtimes(engine: Path) -> list:
     """The engine's own runtime-loaded libraries that ARE beside it (the K-quant MMQ's, the oneMKL shim), if any:
     empty for an engine that has none (everything but a QFN/Intel build)."""
     return [engine.parent / n for n in ENGINE_RUNTIMES if (engine.parent / n).is_file()]
+
+
+def graph_outputs(bdir: Path) -> set | None:
+    """The files a Ninja build folder's graph builds (its build.ninja's `build <outputs>: <rule>` lines, phony
+    aliases left out, relative to the folder, '/'-separated); None: the folder has no build.ninja (never
+    configured, or not a Ninja folder)."""
+    try:
+        text = (bdir / "build.ninja").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    outs = set()
+    for m in re.finditer(r"^build (.+?)(?<!\$): *(\S+)", text, re.M):
+        if m.group(2) == "phony":
+            continue
+        for o in re.split(r"(?<!\$) ", m.group(1)):
+            if o and o != "|":
+                outs.add(o.replace("$ ", " ").replace("$:", ":").replace("$$", "$").replace("\\", "/"))
+    return outs
+
+
+def engine_outputs_missing(exe: Path, aside: Path | None = None) -> list:
+    """The built outputs an engine needs that are NOT there: the engine binary itself (`aside`: a running .exe the
+    update moved aside counts as the binary) and every runtime library of ENGINE_RUNTIMES that the build folder's
+    graph builds beside it (saguaro-qfn's libsaguaro_kq*.so on a CUDA build - the build options decide whether one
+    exists, so the graph says which are expected, not a table).  A matching build stamp does not make an engine
+    current when these are gone (v1.4.0-beta.5: the stamp stayed after a clean of the folder deleted the binary,
+    and --update said "engine already up to date" over a missing saguaro-qfn).  Empty: all there."""
+    exe = Path(exe)
+    missing = []
+    if not exe.is_file() and not (aside is not None and Path(aside).is_file()):
+        missing.append(exe)
+    for bdir in dict.fromkeys((exe.parent, BUILD)):
+        outs = graph_outputs(bdir)
+        if outs is None:
+            continue
+        try:
+            rel = exe.parent.resolve().relative_to(Path(bdir).resolve()).as_posix()
+        except ValueError:
+            continue
+        for name in ENGINE_RUNTIMES:
+            lib = exe.parent / name
+            if (name if rel == "." else f"{rel}/{name}") in outs and not lib.is_file():
+                missing.append(lib)
+        break
+    return missing
+
+
+def missing_text(missing: list) -> str:
+    return ", ".join(str(m) for m in missing)
 
 
 def stage_update_prev(src: Path, stage: Path) -> Path:
@@ -4966,7 +5036,14 @@ def do_update(a) -> int:
             #  dir; an engine this version does not stamp, or an engine file built elsewhere, falls back to the
             #  source-hash refresh exactly as before)
             verdict, target, expected = engine_stamp_verdict(cfg)
-            if verdict == "current":
+            gone = engine_outputs_missing(exe, aside) if verdict == "current" else []
+            if gone:
+                # (the stamp matches but the build's outputs are gone - a binary or the libraries beside it: the
+                #  stamp alone never makes an engine current; it is rebuilt from a clean build dir)
+                unchecked = stamp_clean_rebuild(cfg, target, expected,
+                                                why=f"build stamp {expected} matches, but its built output is "
+                                                    f"missing ({missing_text(gone)})")
+            elif verdict == "current":
                 # (BLD-5 per-object freshness, PLAN-p1-bld5-freshness step 2: the tree stamp says WHICH tree built
                 #  this binary; the link manifest beside it says which objects are in it, and tools/stamp.py verify
                 #  recomputes each one from the tree.  An object that is not the tree's - an incremental build's
@@ -4984,6 +5061,13 @@ def do_update(a) -> int:
                 unchecked = stamp_clean_rebuild(cfg, target, expected)   # (the no-build-info fallback's answer,
             else:                                                        #  or None: the engine was rebuilt)
                 unchecked = refresh_engine(cfg)
+            gone = engine_outputs_missing(exe, aside) if exe in version_engine_targets() else []
+            if gone:
+                # (the build step ended - or found nothing to do - and the engine still is not there: never
+                #  "already up to date" over a binary that cannot be run)
+                fail(f"{p.name}: the engine's built output is missing after its build step ({missing_text(gone)})",
+                     f"{ME} --setup --rebuild compiles it here; the build's own output is in "
+                     f"{ROOT / 'build-engine.log'}")
             phase = "vision"                                  # (the engine is current now - built or was already,
             if not refresh_vision(cfg, moved_aside=vaside is not None):   #  and the stamp says so: a reader whose
                 broken = True                                 #  build fails leaves both as the one consistent state

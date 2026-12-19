@@ -51,6 +51,9 @@ def show_steps(conf, build_cmd, env, bat_name, **kw) -> None:
     """cmake_steps' place for --print: the configure and the build line as they would run, then stop."""
     say("  configure:")
     say("    " + SG.shell_join(conf))
+    if kw.get("clean"):
+        say("  clean:")
+        say("    " + SG.shell_join(kw["clean"]))
     say("  build:")
     say("    " + SG.shell_join(build_cmd))
     raise Printed()
