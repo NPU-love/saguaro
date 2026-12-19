@@ -211,7 +211,7 @@ Buffer Context::alloc_lazy(size_t bytes, saguaro::mem::Owner owner) {
 
 void Context::free_lazy(Buffer& b) {
     if (b.handle == nullptr) return;
-    const size_t pg = 16384, sz = (bytes + pg - 1) / pg * pg;
+    const size_t pg = 16384, sz = (b.bytes + pg - 1) / pg * pg;
     void* p = b.ptr;
     allocated_ -= b.bytes;
     free(b);   // (the un-record rides along: free() un-tracks before the release)
