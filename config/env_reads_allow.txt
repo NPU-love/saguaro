@@ -50,6 +50,7 @@ engines/qfn/include/strata/kernels/mmvq_il_table.hpp	SAGUARO_SM70_TABLE
 engines/qfn/include/strata/kernels/rdna_mall.hpp	SAGUARO_RDNA_MALL
 engines/qfn/include/strata/kernels/split_copy.hpp	SAGUARO_SPLIT_COPY
 engines/qfn/include/strata/kernels/verify_kernels.hpp	SAGUARO_BURST_WIDE
+engines/qfn/include/strata/obs/batch_stall.hpp	SAGUARO_STALL_WARN_MS
 engines/qfn/include/strata/prefill/moe_mmq.hpp	SAGUARO_MMQ_IDS_PAD
 engines/qfn/include/strata/program/vram_live.hpp	SAGUARO_VRAM_REPORT_S
 engines/qfn/metal/src/engine/missing.cpp	SAGUARO_METAL_STUBS
@@ -475,6 +476,10 @@ engines/qfn/src/mem/chunk_plan.cpp	SAGUARO_PREFILL_HOST_PLAN
 engines/qfn/src/mem/chunk_plan.cpp	SAGUARO_PREFILL_PLAN_TOKS
 engines/qfn/src/mem/chunk_plan.cpp	SAGUARO_QFN_EVEN_CHUNKS
 engines/qfn/src/mem/chunk_plan.cpp	SAGUARO_SPLIT_CHUNK16K
+engines/qfn/src/obs/batch_stall.cpp	SAGUARO_ADAPT_EVICT_SYNC
+engines/qfn/src/obs/batch_stall.cpp	SAGUARO_ADAPT_LAG
+engines/qfn/src/obs/batch_stall.cpp	SAGUARO_ADAPT_NOWAIT
+engines/qfn/src/obs/batch_stall.cpp	SAGUARO_ADAPT_OVERLAP
 engines/qfn/src/platform/direct_file.cpp	SAGUARO_IO_THREADS
 engines/qfn/src/platform/host_telemetry.cpp	SAGUARO_SSD_GBPS
 engines/qfn/src/platform/memory.cpp	SAGUARO_READ_AHEAD
@@ -640,9 +645,6 @@ engines/qfn/src/prefill/wmma_gemm.cu	SAGUARO_PF_BK64
 engines/qfn/src/prefill/wmma_gemm.cu	SAGUARO_WMMA_GFX12_128
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_CALLBACK_WARMUP
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_CHECKRES
-engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_EVICT_SYNC
-engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_LAG
-engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_NOWAIT
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_OVERLAP
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_OVERLAP_RESIDENT
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_OVERLAP_SLOW_US
@@ -857,7 +859,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_SSD_KEEPALIVE
 engines/qfn/src/program/generate.cpp	SAGUARO_SSD_KEEPALIVE_WINDOW
 engines/qfn/src/program/generate.cpp	SAGUARO_STAGE_SERVE
 engines/qfn/src/program/generate.cpp	SAGUARO_STAGE_TRIM
-engines/qfn/src/program/generate.cpp	SAGUARO_STALL_WARN_MS
 engines/qfn/src/program/generate.cpp	SAGUARO_STATE_HASH
 engines/qfn/src/program/generate.cpp	SAGUARO_STATE_HASH_GDN
 engines/qfn/src/program/generate.cpp	SAGUARO_TAIL_SKIP_MAX_CACHED
