@@ -190,6 +190,24 @@ class MacWiredLimit(unittest.TestCase):
         self.assertIn("not set", line)
         self.assertIn("sudo sysctl iogpu.wired_limit_mb=8192", line)   # (the need, in MiB)
 
+    def test_zero_is_the_default_too_and_passes(self):
+        """The beta.8 Mac gate: `sysctl -n iogpu.wired_limit_mb` answers 0 while macOS's default applies, and a stock
+        `--setup --model ik2` was refused for "the wired-memory limit ... is 0 MB, under the 8 GB".  0 is the key's
+        own "not raised": it reads as unset, so both modes pass with the same line."""
+        for mode in ("shared", "dedicated"):
+            r = self.v(wired=0, mode=mode)
+            self.assertEqual(r, self.v(wired=None, mode=mode), mode)
+            self.assertEqual(r["status"], "ok")
+            self.assertIn("not set", r["lines"][0])
+            self.assertIn("sudo sysctl iogpu.wired_limit_mb=8192", r["lines"][0])
+
+    def test_a_real_small_limit_still_warns_and_refuses(self):
+        """(the other half of the same bug: only "not set" passes - a limit that is really there and really under the
+        need is still said, and still stops a dedicated start.)"""
+        self.assertEqual(self.v(wired=1)["status"], "warn")            # (shared: 1 MB, under the 8 GB)
+        self.assertEqual(self.v(wired=1, mode="dedicated")["status"], "refuse")
+        self.assertIn("1 MB", self.v(wired=1)["lines"][0])
+
     def test_enough_wired_is_ok_reporting_the_reading(self):
         r = self.v(wired=16384)
         self.assertEqual(r["status"], "ok")
