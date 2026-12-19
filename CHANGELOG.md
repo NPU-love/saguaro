@@ -19,10 +19,15 @@ older multi-GPU hardware (NVIDIA Turing T4 - sm_75 tensor cores, Xeon AVX1 CPUs)
 - **Credits:** built on Project Maya ([mw00/project-maya](https://github.com/mw00/project-maya)) and Strata (MIT) -
    see NOTICE.md. Everything below the next section is upstream Project Maya history.
 
+
 ### Saguaro 1.4.0-beta (prerelease)
 
 The 1.4 prereleases: the 1.4 rework, with no intended change in how a model answers. Test releases for the gates
 on every host, not release candidates.
+
+**Fixed since beta.4**
+- A conversation that grows while another long one is open no longer gets refused for memory: the slot fit gives the expert cache's shortfall again (two ~131K-token conversations at once on a 16 GB card were refused with 4.3 GB of expert cache still able to give way), and its request to the memory broker is the slot's real need.
+- The release gate's production-config check judges production configs as the stock --update will leave them, so a beta no longer fails on overrides the update removes.
 
 - **One rule book and one harness:** a written spec with rule IDs that the code, tests and reviews trace to; the gate
   runner folded into one tool (`tools/gate/run.py`) with the long-context, per-engine memory and agent-gap checks.
