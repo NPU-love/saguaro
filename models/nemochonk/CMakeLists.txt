@@ -8,24 +8,30 @@ target_compile_definitions(nemochonk_ref INTERFACE NEMOCHONK_FIXTURE_DIR="${PROJ
 # through nemochonk_ref's include path, like ref/fixture.hpp); this is the family's one executable.
 add_executable(nemochonk_describe loader/describe_main.cpp)
 target_link_libraries(nemochonk_describe PRIVATE nemochonk_ref)
-# N0.3 + N0.9: the family's kernel library - one API per component (kernels/gdp.hpp's GDP; kernels/mm.hpp's
-# matmuls, squared-ReLU dense FFN and FP32 head logits; kernels/hc.hpp's wide residual read / write), one
-# implementation per build: the CPU backends (kernels/gdp_cpu.cpp + kernels/mm_cpu.cpp +
-# kernels/hc_cpu.cpp, what the parity tests run) or the CUDA/HIP single source (kernels/gdp.cu +
-# kernels/mm.cu + kernels/hc.cu).
+# N0.3 + N0.4 + N0.9: the family's kernel library - one API per component (kernels/gdp.hpp's GDP step,
+# kernels/gdp_chunk.hpp's chunked WY prefill; kernels/mm.hpp's matmuls, squared-ReLU dense FFN and FP32
+# head logits; kernels/hc.hpp's wide residual read / write), one implementation per build: the CPU
+# backends (kernels/*_cpu.cpp, what the parity tests run) or the CUDA/HIP single sources (kernels/*.cu).
+# The backend macro tells the header's gdp_chunk_tile_max() (and the tests that read it) which tiers
+# this build has - PUBLIC so a test reads the library's own answer.
 if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
-  set(NEMOCHONK_KERNELS_SRC kernels/gdp.cu kernels/mm.cu kernels/hc.cu)
+  set(NEMOCHONK_KERNELS_SRC kernels/gdp.cu kernels/gdp_chunk.cu kernels/mm.cu kernels/hc.cu)
 else()
-  set(NEMOCHONK_KERNELS_SRC kernels/gdp_cpu.cpp kernels/mm_cpu.cpp kernels/hc_cpu.cpp)
+  set(NEMOCHONK_KERNELS_SRC kernels/gdp_cpu.cpp kernels/gdp_chunk_cpu.cpp kernels/mm_cpu.cpp kernels/hc_cpu.cpp)
 endif()
 add_library(nemochonk_kernels ${NEMOCHONK_KERNELS_SRC})
 target_include_directories(nemochonk_kernels PUBLIC ${PROJECT_SOURCE_DIR}/models)
 target_link_libraries(nemochonk_kernels PRIVATE maya_warnings)
-if(MAYA_ENABLE_HIP)
-  # the root's HIP GLOB covers src/ bench/ tests/ only; the family's source names its own language, and
+if(MAYA_ENABLE_CUDA)
+  target_compile_definitions(nemochonk_kernels PUBLIC NEMOCHONK_BACKEND_CUDA=1)
+elseif(MAYA_ENABLE_HIP)
+  target_compile_definitions(nemochonk_kernels PUBLIC NEMOCHONK_BACKEND_HIP=1)
+  # the root's HIP GLOB covers src/ bench/ tests/ only; the family's sources name their own language, and
   # maya_hip_runtime brings the compat cuda_runtime.h (-include) and the HIP runtime
-  set_source_files_properties(kernels/gdp.cu kernels/mm.cu kernels/hc.cu PROPERTIES LANGUAGE HIP)
+  set_source_files_properties(kernels/gdp.cu kernels/gdp_chunk.cu kernels/mm.cu kernels/hc.cu PROPERTIES LANGUAGE HIP)
   target_link_libraries(nemochonk_kernels PRIVATE maya_hip_runtime)
+else()
+  target_compile_definitions(nemochonk_kernels PUBLIC NEMOCHONK_BACKEND_CPU=1)
 endif()
 
 if(MAYA_BUILD_TESTS)
@@ -48,6 +54,22 @@ if(MAYA_BUILD_TESTS)
   endif()
   add_test(NAME nemochonk_dense_test COMMAND nemochonk_dense_test)
   set_tests_properties(nemochonk_dense_test PROPERTIES LABELS nemochonk)
+
+  # N0.4's chunked WY prefill tests: the parity one (vs the step kernel, the f64 recurrence, the rows
+  # dimension and the chunk boundaries) needs no fixtures; the gate one pins the dispatch rules alone
+  # (no device); the fixture one walks the tiny goldens' GDP blocks through the chunk prefill.
+  add_executable(nemochonk_gdp_chunk_test tests/gdp_chunk_test.cpp)
+  target_link_libraries(nemochonk_gdp_chunk_test PRIVATE nemochonk_kernels)
+  if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+    target_link_libraries(nemochonk_gdp_chunk_test PRIVATE ${_maya_gpu_runtime_target})
+  endif()
+  add_test(NAME nemochonk_gdp_chunk_test COMMAND nemochonk_gdp_chunk_test)
+  set_tests_properties(nemochonk_gdp_chunk_test PROPERTIES LABELS nemochonk)
+
+  add_executable(nemochonk_gdp_chunk_gate_test tests/gdp_chunk_gate_test.cpp)
+  target_link_libraries(nemochonk_gdp_chunk_gate_test PRIVATE nemochonk_kernels)
+  add_test(NAME nemochonk_gdp_chunk_gate_test COMMAND nemochonk_gdp_chunk_gate_test)
+  set_tests_properties(nemochonk_gdp_chunk_gate_test PROPERTIES LABELS nemochonk)
 
   find_program(MAYA_PYTHON3 python3)
   if(MAYA_PYTHON3)
@@ -87,9 +109,18 @@ if(MAYA_BUILD_TESTS)
     add_test(NAME nemochonk_dense_fixture_test COMMAND nemochonk_dense_fixture_test)
     set_tests_properties(nemochonk_dense_fixture_test PROPERTIES FIXTURES_REQUIRED nemochonk_fixtures
                      LABELS nemochonk)
+
+    add_executable(nemochonk_gdp_chunk_fixture_test tests/gdp_chunk_fixture_test.cpp)
+    target_link_libraries(nemochonk_gdp_chunk_fixture_test PRIVATE nemochonk_ref nemochonk_kernels)
+    if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+      target_link_libraries(nemochonk_gdp_chunk_fixture_test PRIVATE ${_maya_gpu_runtime_target})
+    endif()
+    add_test(NAME nemochonk_gdp_chunk_fixture_test COMMAND nemochonk_gdp_chunk_fixture_test)
+    set_tests_properties(nemochonk_gdp_chunk_fixture_test PROPERTIES FIXTURES_REQUIRED nemochonk_fixtures
+                     LABELS nemochonk)
   else()
     message(WARNING "nemochonk: python3 not found - nemochonk_fixtures, nemochonk_ref_test, "
-                    "nemochonk_loader_test, nemochonk_loader_py, nemochonk_gdp_fixture_test and "
-                    "nemochonk_dense_fixture_test are NOT registered")
+                    "nemochonk_loader_test, nemochonk_loader_py, nemochonk_gdp_fixture_test, "
+                    "nemochonk_dense_fixture_test and nemochonk_gdp_chunk_fixture_test are NOT registered")
   endif()
 endif()
