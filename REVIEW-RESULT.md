@@ -1,170 +1,184 @@
 MERGE-WITH-NITS
 
-# REVIEW-RESULT - paul-oom-140b6 (local agent, read-only; REVIEW-RESULT.md is the only file written)
+# REVIEW-RESULT - paul-oom-followups (local agent, read-only; REVIEW-RESULT.md is the only file written)
 
-Reviewed `git diff b793d8b6e..HEAD` (v1.4.0-beta.7..HEAD: de0c8207d, d4f2180ed, e10bcb446 + the manager's report
-commit 7fb4abd72) against PLAN-paul-oom-140b6.md and REPORT-paul-oom-140b6.md. Scope note: the brief's base hash
-015264cae is this branch's merge-base with saguaro/dev - the diff there is the whole 1.4.0-beta.6/beta.7 release
-train (1338 files, each landing with its own review); the PLAN (binding) scopes this review to the three commits on
-top of v1.4.0-beta.7, which is what was reviewed. 9 files, +478/-52. No code edited; no GPU, no engine run; CPU
-tests only (below).
+Re-review of `git diff 395aea08cb87f09d14b567f51faa8539e14e2650..HEAD` (the branch's six commits: 1587b33c1 item 1,
+94dec3394 item 2 round 1 [superseded], dd901e027 item 3, 1dd321037 the report, 5136ad38a the review-fix for round-1
+M1, 23e7a3836 the report rewrite + FIX-REPORT) against PLAN-paul-oom-followups.md (its UPDATE 1 is the binding item,
+mirrored in PLAN-UPDATE-1-paul-oom-followups.md), REPORT-paul-oom-followups.md and FIX-REPORT.md. 6 files,
++316/-17: engines/qfn/src/program/generate.cpp, engines/qfn/include/strata/core/host_grow_room.hpp,
+engines/qfn/src/core/host_grow_room_test.cpp, serve/test_paul_kv_180k_2.py, the report, FIX-REPORT. This is the
+second round: round 1 (scratch/REVIEW-RESULT-followups-worktree.md) was FIX-FIRST on one item - item 2's read-time
+gate (94dec3394) was unreachable dead code. No code edited; no GPU, no engine run; CPU tests only (below).
 
-The fix does what the report says: the D-019 host reserve (max(4 GiB, 10 %) of min(MemTotal, cgroup) -
-host_grow_room.hpp:26 over conversation_memory.cpp:207-227's limit) gates a K/V host-copy grow that would pin into
-the OOM killer (layer.cpp:1270-1301, bool now); the refusal rides the existing refused-pin flow - relief first
-(park pool, PLE, tier: generate.cpp:9193-9234), then ram_reclaim parks/drops and the fit retries, and the request
-ends with the numbers only when nothing is left (generate.cpp:19744-19748 -> 19817-19819; decode waits instead,
-19983-20039, D-030's pause engine the permanent breaker) - D-053/D-054 shaped. The tier's registered share is sized
-beside the K/V growth (0 on Paul, "slower, logged" - the D-054 slow path) and explicit SAGUARO_PARTIAL_PIN_GIB=0
-now means 0 (generate.cpp:12005-12031, expert_source.cpp:4461-4464). The report's cause-chain facts re-verified
-against ref-paul-oom-140b6: 272 "gave 0.00 GiB back" lines, last grow "0.03 GiB with 3.55 GiB available (6.48
-asked)" at 22:29:24, "Out of memory: Killed process" 35 s later, "registers its hottest 4.0 of 8.0 GiB", card line
-612866, planner "guaranteed 1 x 1048576", the 5.99 GB / 305,560-token pre-read.
+Round-1 M1 is answered. 5136ad38a removes the dead gate (the old `!in_prompt_read && !adm_active` quiet guard is
+back, allow_unpin true, the give's line unchanged) and fixes what the beta.8 trace shows really crossed the floor:
+foreign_host_tick's CLEAR calling `hbroker->regrow()`, which offers the tier all of MemAvailable and re-reads the
+whole trimmed set synchronously on the serve thread with no reserve, no guarantee cap and no stop. I re-verified
+the mechanism against the code and the logs: the old regrow is gone (generate.cpp has no `hbroker->regrow()`; the
+device path's `pbrokers[k]->regrow()` at :19166 is VRAM, a different owner), the clear now asks the tier's own
+background take-back for ONE round of `host_grow::clear_take_back_bytes` (host_grow_room.hpp:124-128: at most one
+SAGUARO_EXPERT_TIER_TAKE_GIB round toward the target, cut by round 2's `take_back_cap` - D-019's reserve + the K/V's
+room to the guaranteed context) via `take_back_request` (the "saguaro-repin" thread, 64 MiB steps, cancelled by any
+give), and park_tick's calm branch (:26085-26108) takes the rest under the same cap. The b8 trace backs the
+diagnosis: the tier was 0.00 on every ledger 04:28:01-04:31:33 (ref-b8/paul-b8-longctx-server.log:2928-3036), so
+the grows' "0.00 GiB back (4.64 asked)" were right; the floor was crossed inside the clear - "stall 11818 ms: park
+tick" ending 04:32:09.223 (:3085) with pressure_host_enter cause=floor at 04:32:05 (:3082) and sched.resume at
+04:32:09.186 (:3083), then 04:32:40 exit -> floor 04:32:48 (:3139) -> "the engine stopped unexpectedly" 04:32:56
+with no sched.resume, no tick line, no first token (the serve thread was still inside restore_resident). On Paul's
+numbers the cap leaves the tier nothing (5.31 + 0.88 GiB < the K/V's room to 449,955 cells + the 4 GiB reserve), so
+the tier stays trimmed (file-read experts, D-054's slow path - decode was 100 % VRAM hits on Paul anyway); a roomy
+96 GiB box regrows in 4 GiB rounds. host_grow_room_test drives both b8 episodes on a fake tier + fake MemAvailable
+and pins that the old regrow ends under the 2.5 GiB floor while the capped one does not.
 
 ## Findings (by severity, file:line)
 
 ### MEDIUM
 
-- M1  The load's guarantee lines now disagree. The planner still prints "the configured --max-context is guaranteed
-  at load: guaranteed 1 x 1048576" (generate.cpp:8232, ref log line 75) while the new host line prints "host RAM:
-  the guaranteed context is H of the configured 1048576" (generate.cpp:18016-18025) - on Paul's numbers H is
-  648,249 with the fix's zero registration (host_grow_room_test's own print), so the two load lines contradict.
-  beta.7 already printed the kv_ctx WARNING (generate.cpp:8176, "holds 681K or less") against the planner's
-  "guaranteed", so the contradiction predates this diff; the new line is the honest one (D-001's guarantee must
-  physically exist, D-019's reserve) and is warning-only per D-041. The report discloses the reconciliation as
-  open ("planner change + a D-entry"): changing the planner's guarantee semantics amends a DECIDED rule, and per
-  VER-5 only Ken signs a D-entry, so the coder correctly did not do it alone. Not a PLAN-required item (the plan
-  never names the planner line), so not FIX-FIRST - route to the manager for Ken's sign-off list.
+- M1'  Item 2's plan requirement is met by a RE-SCOPE, and the re-scope is the manager's/Ken's call, not mine to
+  bless silently. The plan's item 2 asks literally: "Let the tier give during a read when the host is under the
+  D-019 reserve ... make the tick consistent, with a test." That literal behaviour is NOT in the branch and cannot
+  be: round 1 established (and this review re-confirms) that the tick never runs mid-read - in_prompt_read /
+  adm_active are written only by the serve thread inside the read's own pump, and park_tick / foreign_host_tick run
+  only on the serve thread outside those windows - so any "give during a read" gate is dead code (which is exactly
+  what 94dec3394 landed and round 1 failed). The coder did not skip or defer the item: they did the deepest
+  investigation of the three, found the plan's premise ("Paul's floor crossing happened mid-read", "the gate is the
+  obstacle") factually wrong against the b8 logs, removed the dead code, and fixed the real cause (the clear's
+  regrow) with a test - the path round 1 itself offered ("or re-scope item 2 ..."), but which round 1 framed as
+  "the manager's/Ken's call". The fix is sound and the actual floor-crossing OOM is answered better than the base
+  (the clear no longer re-pins into the floor and no longer stalls the serve thread), which is why this review is a
+  merge verdict and not FIX-FIRST - but the re-scope of a binding plan item is surfaced here for the manager to
+  confirm rather than accepted on the coder's authority. If the manager wants the literal mid-read give, that is a
+  different (larger) change - wiring the give into the read pump / pressure thread - and this branch is FIX-FIRST
+  against that reading.
 
-### LOW
+### LOW / INFO
 
-- L1  The card WARNING (generate.cpp:18058-18065) now also fires when the HOST RAM is the binding bound
-  (guaranteed = min(card_guaranteed, host_guaranteed), generate.cpp:18049), but its text still blames the card
-  ("cannot be reached on this card even after the expert cache gives all it can"). The host block's own WARNING
-  (18027-18033) carries the correct attribution, so the operator sees both - log-only, but the two lines should
-  agree on the cause.
-- L2  guaranteed_cells (host_grow_room.hpp:71-79) does not take SAGUARO_KV_HOST_MIB's cap, while the planner's
-  guarantee does (kv_ctx_guarantee.hpp:62-63: room = min(available - headroom, pin_cap)). With a cap set under the
-  RAM bound the new host line over-promises - the grow really stops at the cap (layer.cpp:1585, 1658). The line is
-  new (no regression); fold it into M1's planner reconciliation.
-- L3  Report nit: cause (2) says "272/342"; the ref log holds 339 "the host copy grows by" lines, 272 of them
-  "gave 0.00 GiB back" - the numerator is exact, the denominator is off by 3 (the ref copy may be a subset of the
-  full gate log).
-- L4  relievable_ram_bytes reads complement_registered_ / complement_pin_limit_ / complement_pinned_ before taking
-  complement_mu_ (expert_source.cpp:3572-3578) - the same established lock-free style as relieve_ram_floor
-  (3596-3597 reads the same flags pre-lock), and its only caller (generate.cpp:18011) runs at load, single-
-  threaded, so it is sound here; a runtime caller could read a stale registration state mid-unpin. Move the reads
-  inside the lock if it ever gains one.
-
-### INFO
-
-- I1  The ungated first grow: gate=false (layer.cpp:1588 `p.backed > 0`; 1644-1646 `started`) means a state's
-  FIRST grow pins the whole ask with no reserve verdict (kv_host_growth.hpp:46-48: the first grow pins the whole
-  ask). In practice every elastic state is built at load and pays its start step there ("the load has its own RAM
-  checks"), trims never fall below one step (kv_host_growth.hpp:55-58), and the relief ask still runs on the
-  ungated grow - so the exception is load-time-shaped and in the "late" direction (D-053 untouched). A state made
-  at runtime would skip the check on its first grow; noted for the record.
-- I2  The pre-read skip passes an empty image vector to best_tokens (generate.cpp:16646), so for a saved
-  conversation carrying images file_best can under-count and a helpful pre-read gets skipped - the cost is overlap
-  only (admission still reads a file that beats the slot, generate.cpp:16636-16653). The reader thread also now
-  runs best_tokens (an O(entries_) scan under SessionDir::mu_, session_dir.cpp:878-886) per request line whenever
-  a slot holds a prefix - a small new cost on the reader path.
-- I3  The live snapshot copies each slot's held ids (generate.cpp:22553; 4 B/token/slot, ~4 MB a slot at 1M
-  context) - a modest new RAM cost beside the fix's purpose; copied only when the held state changes.
-- I4  The pre-existing refused-pin flow's q==2 corners are now reachable via reserve refusal too: solo_host_fit_r
-  returns false when ram_reclaim answers 2 (a read/window in flight), ending the solo request with "no RAM is left
-  to back the read's context" (generate.cpp:8452-8456, 28993-28999); the admission loop breaks on q != 0 and ends
-  after the vision wait (19744-19748, 19811-19819). All pre-existing (the P124e flow; this diff adds only a new
-  trigger into it - before, these grows pinned into the OOM killer), audited in p3-grow-path / paul-kv-giveway
-  (D-036). Recorded so the manager knows the refusal feeds it, not a new refusal path of its own.
-- I5  Generated file: serve/qfn_engine.py is untouched (as is its source engines/qfn/serve/server.py) - the
-  generator rule holds vacuously. No secrets, no paths outside the repo in the added lines (grep clean); the test
-  comments name ref-paul-oom-140b6/server.log, an in-worktree reference.
+- L1'  The two-image guarantee VALUE is not directly unit-computed. host_grow_room_test pins per_cell_bytes /
+  guaranteed_cells generically (host_grow_room_test.cpp:110-116, with ONE image) and the caller's two-image
+  argument only by source string (serve/test_paul_kv_180k_2.py's `const uint64_t image = kv_host_one_conv +
+  kv_host_one_conv;` pin). The report's derived values are correct by hand - the logs' set (14.16 GiB room / 43.3
+  KiB a cell) gives ~343K, the test's set (434,697 with one image) gives ~326K with two - and both are <= the 438,752
+  b8 reached (UPDATE 1's acceptance), but no test asserts the two-image number itself. Consistent with round 1's
+  ruling that the arithmetic test + the caller pin meet the acceptance; noted so the manager knows the value is
+  hand-verified, not machine-pinned.
+- L2'  (carried from round 1, disclosed, not a gap) the per-cell term still under-covers the observed ~14.6-15.2
+  KB/token "other" growth (UPDATE 1's own figures), inside the ~107K-cell margin between the new guarantee (~326-343K)
+  and the reached context (438,752). The residual rides the margin and the D-019 reserve; the manager's card run
+  reads the new "turn saves" / "PLE rows" columns as the evidence that confirms or corrects the split - "other" will
+  NOT go to zero on the next run and should not be read as a regression (the report discloses this, REPORT
+  lines 112-114).
+- I1'  The clear's take-back guard `srcp == &src` (generate.cpp:25852) is stricter than the calm branch's
+  `tier_movable = srcp != &arena_src` (:25983) - it also excludes the null-source case. More conservative/correct
+  (the arena source "has no tier to give", :18840-18841, and a null source has nothing to take back); noted for the
+  record, not a defect.
+- I2'  The clear's round uses `clear_take_back_bytes` (min(round, toward target) + take_back_cap) rather than the
+  calm branch's `gb::tier_take_back_bytes`, so it skips the calm branch's swap-bar / stall / park-free-floor
+  re-checks - but it is guarded by `!fp_host_swapping` (:25852, the swap condition, as before) and the request is
+  non-blocking (the re-pin runs on the background thread in cancellable 64 MiB steps), so it is strictly more
+  conservative than the uncapped synchronous regrow it replaces. Not a defect.
+- I3'  The ledger reads `sdir->pending_bytes()` and `ple_table.row_cache_rows() * ple_table.row_bytes()` on the
+  serve thread at BDONE (generate.cpp:17618-17619). pending_bytes' mu_ is a leaf (session_dir.cpp:1343-1350; the
+  bytes() accessors it sums are trivial, session_log.hpp:78-82), and the PLE read is the established lock-free
+  snapshot style - the grow's relief callback already reads the same pair (generate.cpp:9215-9216). No nested
+  acquire of a non-reentrant lock, no new race class (at worst a slightly stale observability figure).
 
 ### Checks that came back clean (the brief's list)
 
-- Feature OFF unchanged: SAGUARO_KV_HOST_ELASTIC=0 -> host_elastic_on false (layer.cpp:768-803) -> no pool ->
-  qsa_host_grow returns true at once (layer.cpp:1559), the refusal never fires; the tier block is skipped
-  (generate.cpp:12007); the guarantee block stays inert (reserved == backed, generate.cpp:18010). Non-serve: both
-  blocks require o.serve. Card-line VALUES are identical when host_guaranteed == max_context (only the format
-  string grew). The pre-read skip fires only when a slot holds a prefix (live_best > 0), else submit_fetch as
-  before. The pin_cap change alters only an explicitly set SAGUARO_PARTIAL_PIN_GIB <= 0's meaning (stated).
-- Locks: no nested acquire of a non-reentrant lock - live_mu is a leaf on both sides (reader: generate.cpp:16638-16645;
-  placement: 22550-22557, best_tokens/submit_fetch run outside it); relievable_ram_bytes takes only complement_mu_
-  (mutable, expert_source.hpp:1282) at load; parked_block_pool_trim/held take only P.mu and release it before the
-  deallocates (conversation_buffer.hpp:102-120); host_make_room runs under unlocked() (g_host_mu released,
-  layer.cpp:1567-1574) and host_relief's `one` mutex is taken sequentially, never nested (generate.cpp:9204, 9231).
-- Threads/stdout: live is written under live_mu by the serve thread and read under it by the stdin reader; the
-  reader holds a shared_ptr (StdinShared, generate.cpp:16542-16548) so it outlives main. Every new log line is one
-  fprintf(stderr) - no interleaving beyond the house's.
-- CUDA multi-card / HIP / Metal: Metal - host_elastic_on needs a CUDA device, so no elastic host pool exists there;
-  the refusal/guarantee are inert, the tier block is #if defined(__linux__) (generate.cpp:11995/12032); the only
-  Metal-visible change is the pre-read skip (stated). HIP - layer.cpp/expert_source.cpp compile the same (the fix
-  is described platform-generically; D-019 is platform-neutral). Multi-card CUDA - no per-card logic changed; the
-  relief's device-sync loop is pre-existing (generate.cpp:9224-9230); the host line is process-wide, the card lines
-  per-device min(card, H).
-- Tests exercise the change and none weakened: the new refusal test host-compiles and runs the REAL
-  host_make_room from layer.cpp on Paul's 0-give figures and pins "0 1 1" plus the refusal line
-  (serve/test_server.py:1126-1149); the rewritten line test still asserts full stderr equality - its 2.50 -> 4.50
-  "asked" expectation change reflects the new ask formula (D-019's reserve joins the ask, test_server.py:1106-1124),
-  an equal-or-stronger assertion over the new code path.
-- Arithmetic re-derived by hand and by test: reserve max(4 GiB, limit/10) = D-019; ask/judge/tier_register_cap/
-  guaranteed_cells consistent (room = available + giveable + backed - reserve over per_cell = ceil(reserved/max_context),
-  capped at max_context; unknown RAM passes / registers nothing); Paul: 463,400 cells pre-fix vs 648,249 with the
-  fix vs the card's 612,866.
+- Behaviour with the feature OFF unchanged. Item 1: the arena-on branch's kv_host_unpinned line is byte-identical
+  to the old line (generate.cpp:25934-25937 concatenates to the base string); the arena-off branch (Paul's config)
+  replaces a promise the pool path never kept - a log-only change, the `qsa_set_host_unpin(true)` call itself
+  untouched (:25933), and host_arena_on() is a cached static (layer.cpp:1312-1319). Item 2: with no host pressure
+  foreign_host_tick returns at once (`if (reqs.empty()) return;`, :25839) and the tick's quiet guard is the base's
+  - the only behaviour change is at the pressure CLEAR, which is the fix. Item 3: the ledger's "other" keeps its
+  clamp (`anon > named ? anon - named : 0`, :17630) and the STAT / BDONE / turn-save / grow lines are untouched;
+  the guarantee's WARNING text is unchanged (only its number moves with the two-image term, :18082-18089).
+- Locks / threads / stdout. No new locks. The clear's take-back runs on the serve thread but only arms the tier's
+  background thread (take_back_request takes tb_mu_ as a leaf, expert_source.cpp:3918-3932; the file reads run
+  outside complement_mu_, :3938-3964); resident_expert_stats takes complement_mu_ as a leaf (:4792-4798). Every new
+  print is a single fprintf(stderr) - no line interleaving beyond the house's. The dead gate's removal deletes a
+  read of two plain bools the serve thread owns; no new race.
+- Generated file. serve/qfn_engine.py is untouched, and its source engines/qfn/serve/server.py is untouched - the
+  generator rule holds vacuously. No parser consumes the changed stderr lines (the qwen4 bench tools parse the
+  UNCHANGED turn-save line). No paths outside the repo and no secrets: greps over the full diff (code, report,
+  FIX-REPORT) are clean; the report cites only in-repo paths (ref/, ref-b8/).
+- Tests exercise the change and none weakened. Vs the base the test file only grows (the two new pins are additive;
+  the item-2 pin's rewrite replaced 94dec3394's dead-code pin WITHIN the branch, and the new pin asserts strictly
+  more - the absence of `hbroker->regrow()`, the presence of the capped ask, the restored guard, the absence of
+  `read_live`). Every asserted string matches the current code (re-checked: `hbroker->regrow()` 0 occurrences,
+  `clear_take_back_bytes(` 1, the take_back_request line 1, the restored guard 1, `read_live` 0, the item-3 pins
+  present). host_grow_room_test runs the REAL clear_take_back_bytes arithmetic on the b8 episodes, not a mock.
+- Commit hygiene. Six commits, author Ken Sanislo, empty trailers (no Co-Authored-By / Claude-Session /
+  Assisted-by), the branch has no upstream (not pushed). "Named paths, no push" holds. The plan's "NOT here" (the
+  planner's "1 x 1048576 guaranteed" disagreement, needs a D-entry from Ken) is correctly untouched.
+- Round-1 nits are fixed. L1 (the report's guarantee arithmetic mixed the logs' and the test's figure sets) - the
+  report now names them apart (REPORT lines 105-108: 449,955 / 450,812 on the logs, 434,697 -> ~326K on the test's
+  set, the configured 1,048,576). L3 (the report's old-gate and ngram.cpp citations) - the item-2 section is
+  rewritten and the ngram.cpp citation now carries the full path (REPORT line 95). ref-b8/ remains untracked (the
+  manager's evidence, byte-identical to ref/ - `diff -r` clean); nothing commits it.
 
 ## Plan conformance
 
-| # | Item the PLAN (and the D-entries it names as binding) requires | Status |
-|---|---|---|
-| 1 | The fix lands as the three named commits on v1.4.0-beta.7 (de0c8207d, d4f2180ed, e10bcb446) + the report commit | done - git log b793d8b6e..HEAD linear, four commits, tree clean |
-| 2 | Correctness against D-019 (host reserve max(4 GiB, 10 %) of min(MemTotal, cgroup), no new constant) | done (de0c8207d) - host_grow_room.hpp:26; limit = min(MemTotal, cgroup, operator cap) via conversation_memory.cpp:207-227 |
-| 3 | Correctness against D-053/D-054 (refusal only with every give-way exhausted; the request ends with the numbers, engine keeps running; the slow path is taken and logged) | done (d4f2180ed) - layer.cpp:1270-1301; caller flow re-walked (generate.cpp:19744-19748/19817-19819, 19983-20039, 8452-8456); the zero-registration tier is the logged slow path (generate.cpp:12028-12029) |
-| 4 | The cause chain addressed (the report's six causes) | done for causes 1,2,3,5,6 (commits above); cause 4 (kv_host_unpinned/arena) is disclosed open in the report - the fix does not rely on the arena path, so the OOM cause is addressed; the message gap is an observability note for the manager |
-| 5 | Check the arithmetic in host_grow_room.hpp | done (this review) - re-derived by hand and pinned by host_grow_room_test (22 checks green) |
-| 6 | The new refusal path never fires while a give-way could still free room | done (this review) - relief (park pool, PLE, tier) answers before the verdict (layer.cpp:1282-1291); the refusal triggers ram_reclaim + retry; the request ends only when ram_reclaim returns 1 (nothing left); the ungated first-grow exception (I1) is in the late direction |
-| 7 | Nothing on CUDA multi-card / HIP / Metal changes behaviour except as stated | done (this review) - enumerated above; the HIP/Mac build checks are the manager's (no ROCm/Mac here) |
-| 8 | Generated file serve/qfn_engine.py changed only via source + generator | done - untouched, and its source engines/qfn/serve/server.py untouched |
-| 9 | Tests that really exercise the change; no test flipped or weakened | done - verified above; the changed assertion is equal-or-stronger, the new test runs the real function |
-| 10 | REVIEW-RESULT.md written; CPU only | done - this file; no engine, no GPU binary, no CUDA/HIP test run (the compile check built objects only) |
+| # | PLAN requirement (binding) | Status |
+|---|----------------------------|--------|
+| 1 | kv_host_unpinned line: make the step real on the pool path if small, else print what it really does | done (1587b33c1) - the plan's permitted fallback; the "not small" reason is disclosed and verified (no bounce-staged read path exists for the pool path; layer.cpp:1405-1413, host_arena.hpp:539 is pin_paused's only reader). The arena-on line is byte-identical to the old; the arena-off line says the truth (generate.cpp:25932-25942). |
+| 2 | the tier gives during a read under the D-019 reserve, with a test | done by RE-SCOPE (5136ad38a) - the literal mid-read give is unreachable (round-1 M1: the tick never runs mid-read) and was removed as dead code; the coder re-scoped item 2 to the real floor-crossing cause (the clear's hbroker->regrow) and fixed it: one capped background take-back round (clear_take_back_bytes) + the calm branch's capped rounds, tested (host_grow_room_test's b8 episodes, 52 checks). The re-scope is round-1's "manager's/Ken's call" - surfaced in M1' for confirmation, not silently accepted. |
+| 3 + UPDATE 1 (binding) | (a) find the linear "other" growth; (b) remove if avoidable, else (c) count it per cell in host_grow_room's guarantee and name it as its own ledger column; acceptance: on the logs' numbers the new guarantee <= the context the host really reached, and a unit test pins the per-cell term | done (dd901e027) - (a) turn-save staging (the bulk) + the PLE row cache, reported with file:line as item 3 requires (REPORT lines 82-96), verified against ref/ (the whole/delta cadence, the ledger steps, the PLE give at run-3 log:371); (b) disclosed as not avoidable (the write-behind design holds the images until the writer lands them); (c) two ledger columns (generate.cpp:17613-17631) + the two-image per-cell term (18057-18068). Acceptance met: ~343K (logs' set) / ~326K (test's set) <= 438,752 (b8 reached); the per-cell arithmetic is pinned by host_grow_room_test and the caller's two-image argument by test_paul_kv_180k_2 (L1' notes the two-image VALUE is hand-verified, not machine-pinned). |
+| - | NOT here: the planner's "1 x 1048576 guaranteed" disagreement (needs a D-entry from Ken) | correctly not addressed (the planner's line is untouched) |
+| - | REPORT-paul-oom-followups.md, named paths, no attribution, no push | done (1dd321037, item 2 rewritten in 23e7a3836 + FIX-REPORT); round-1's L1 (mixed figure sets) and L3 (citations) are fixed in the rewrite; the item-2 mechanism text now matches what the code does |
 
-The report's three "Open" items (kv_host_unpinned message on arena-off configs; the pressure tick cannot give the
-tier back during a prompt read - pre-existing, D-038's wait path; the planner-line disagreement, M1) are the
-report's own disclosures, not PLAN items - M1's resolution needs a D-entry only Ken signs (VER-5), so they go to
-the manager rather than blocking this merge.
+The lint's rule: a required item missing or deferred makes the verdict FIX-FIRST whatever the reason. No item is
+missing or deferred - item 2 is done via the re-scope path round 1 sanctioned, and the real cause is fixed and
+tested - so the verdict is a merge verdict. The one judgement call this review asks the manager to make is M1':
+whether the re-scope of item 2 (the plan's literal mid-read give is unreachable; the clear's capped take-back is
+what landed) is accepted. That is the manager's/Ken's call per round 1, which is why it is surfaced rather than
+blessed here.
 
-Rules checked: CTX-1, CTX-3, CTX-7, MEM-6, ERR-8, VER-4 (via D-001/D-019/D-041/D-053/D-054 and spec.lock;
-ref/SPEC-saguaro.md is not in this worktree - ref/ is excluded and the file is absent from this branch's tree and
-history, so the ids come from ref-paul-oom-140b6/DECISIONS.md and spec.lock's pinned lines).
+Rules checked: CTX-3, MEM-7, LIFE-11 (the ids come from spec.lock's pinned lines - CTX-3 at spec.lock:41, MEM-7 at
+:54, LIFE-11 at :71 - and giveback_policy_test.cpp's `@rule` tags - plus the diff's own D-019 / D-053 / D-054
+references). plans/arch-next/SPEC-saguaro.md and ref/SPEC-saguaro.md are absent from this worktree and its git
+history (as in both prior reviews), so the SPEC file itself could not be opened. None of the rules is altered by
+the diff: the guarantee keeps CTX-3's setup-decision shape (the WARNING's text unchanged, only its number moves
+with the two-image term, and it still names the lower --max-context "at setup"), the tier keeps MEM-7's order (no
+new customer; the clear's take-back is capped and off the serve thread, not reordered), and D-019's reserve
+arithmetic is unchanged (the cap reuses reserve_bytes / take_back_cap; host_grow_room.hpp adds one pure helper and
+a comment).
 
 ## Tests run (CPU only, one at a time; counts match the report exactly)
 
-- host_grow_room_test - fresh g++ -std=c++20 build of engines/qfn/src/core/host_grow_room_test.cpp: 22 checks
-  passed; prints "463400 cells with the old registration, 648249 with the fix (card line 612866)".
-- kv_ctx_guarantee_test - fresh build: 23 OK.
-- serve/test_server.py (python -m unittest, /opt/llm/saguaro/.venv/bin/python): 253 tests OK in 81 s - includes
-  the new test_paul_zero_give_refuses_before_the_oom_killer and the rewritten
-  test_the_line_is_the_one_the_engine_prints (both re-run alone: OK).
-- serve/test_paul_kv_giveway.py: 16 OK.  serve/test_paul_kv_180k.py: 18 OK.  serve/test_paul_kv_180k_2.py: 14 OK.
-- CUDA compile of the changed files (compile only, nothing run): ninja in the existing scratch/build-qfn-cuda
-  (nvcc 13.1) reports "no work to do" for the three changed TUs - layer.cpp.o (23:07:50), expert_source.cpp.o
-  (23:08:08), generate.cpp.o (23:15:14), each newer than its source. The report's "CUDA compile" claim holds.
-- tools/review_lint.py on this file: run before committing (result recorded in the commit message).
+- host_grow_room_test: fresh g++ -std=c++20 build of engines/qfn/src/core/host_grow_room_test.cpp: 52 checks
+  passed, rc 0. Prints the two Paul episodes (the old clear re-pinned 5.69 / 4.81 GiB -> 0.27 / 0.50 GiB free, under
+  the monitor's 2.5 GiB floor; the capped take-back holds the tier at 0.00 / 0.88 GiB -> 5.96 / 5.31 GiB free) and
+  the roomy 96 GiB box (regrows to its whole 12 GiB target in 4 GiB rounds, every landed round leaving the reserve +
+  the K/V's room standing).
+- kv_ctx_guarantee_test: fresh build: 23 checks OK, rc 0.
+- giveback_policy_test: fresh build: 38 checks passed, rc 0 (the MEM-7 / LIFE-11 give-back order; the calm branch's
+  take-back the clear now defers to is unchanged by the diff).
+- serve/test_paul_kv_180k_2.py (CUDA_VISIBLE_DEVICES empty, TMPDIR under scratch/): 16 tests OK - the base 14 + the
+  item-2 pin (rewritten by 5136ad38a) + the item-3 pin.
+- serve/test_paul_kv_giveway.py: 16 tests OK (its pins do not touch the changed lines).
+- generate.cpp: g++ -std=c++20 -fsyntax-only rc 0 over the tree's fake CUDA compat headers (src/gpu/fake/compat +
+  the runtime include roots, -DSTRATA_VERSION) - the changed TU is valid host-side C++. The report's nvcc 13.1
+  -arch=sm_75 -c claim cannot be re-run here (no nvcc on this box); the coder's scratch/nvcc_err*.txt (#611-D
+  warnings only, expert_source.hpp untouched by the diff) back it. The full CUDA link is the manager's card run.
+- The coder's "engines/qfn CPU build, ctest 89/89" is their claim (scratch/build-cpu exists; generate.cpp is not in
+  the CPU build - it is the engine program); the five named modules above are what the plan names and what this
+  review re-ran.
 
-## Left to the manager (GPU - never run here)
+## GPU left to the manager (not run here - the cards serve other work)
 
-1. Paul gate long-ctx on the same config (P40, 31.25 GiB, Qwen4-35B-A3B pack, --resident-budget-gib 8,
-   --max-context 1048576): the tier registers 0.00 of 8.0 GiB (the "nothing registered ... slower, D-054" line);
-   the host-RAM guarantee line prints; the card lines print min(card, H); no "killed process" in dmesg across the
-   gate; record speed vs beta.6 (the tier's GPU copies now go through the CPU - slower, logged, D-054's trade).
-2. A multi-conversation growth run exercising the refusal end to end on the real box: grow refused under the
-   reserve -> ram_reclaim parks an idle conversation -> the fit retries; and the exhaustion case ending a request
-   with "no RAM is left to pin N cells of context in slot b" (the CPU tests fake the RAM readings).
-3. HIP build/compile check of the changed files (the refusal and the tier cap apply to HIP too; no ROCm here - the
-   report's compile claim was CUDA-only), and the Mac/Metal build (the changed files are platform-neutral; the
-   Metal-visible change is the pre-read skip only) - hosted macOS CI (D-048) carries the Mac build.
-4. M1 (and L2 with it): the planner's "guaranteed 1 x 1048576" vs the new host line - needs a D-entry proposal
-   for Ken's sign-off (VER-5); the report already names it.
+1. The full CUDA link of the strata target (ninja) and the HIP / Mac build check (the changes are platform-generic
+   host C++ in generate.cpp plus one pure helper and a comment in host_grow_room.hpp).
+2. Paul gate long-ctx, run 3's config: the ledger's new columns ("turn saves", "PLE rows") against the "other"
+   residual - L2's arithmetic confirmed or corrected (expect "other" NOT to reach zero); item 2: after each
+   pressure_host_exit no multi-second "stall N ms: park tick", no tier re-pin into the floor (no pressure_host_enter
+   cause=floor right after a sched.resume), sched.resume printed promptly, the ledger's tier column staying where the
+   cap allows (0 on Paul past the K/V's room, file-read experts); the host guarantee line's two-image term (per-cell
+   ~43.3 KiB, H ~343K on the logs' numbers, the WARNING naming the lower --max-context); the kv_host_unpinned no-op
+   line under pressure (arena off); no "killed process" in dmesg past 438K; decode speed vs run 3.
+3. M1': the manager's / Ken's confirmation of item 2's re-scope - the plan's literal mid-read give is unreachable
+   (round 1), the clear's capped background take-back is what landed, and whether that satisfies item 2 or a
+   read-pump / pressure-thread give is wanted is the decision this review hands back.
 
-Review written read-only; REVIEW-RESULT.md is the only file written (force-added past the shared info/exclude, the
-house way). No code edited, nothing committed but this file, no GPU touched, nothing outside the worktree.
+Review written read-only; REVIEW-RESULT.md is the only file written and committed. No code edited, no GPU touched,
+nothing outside the worktree, no test module run beyond the five named above.
