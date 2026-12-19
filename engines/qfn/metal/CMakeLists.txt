@@ -147,6 +147,7 @@ set(SAGUARO_METAL_HOST_SOURCES
   ${S}/turbo/registry.cpp    # P4 item 1's second unit: the turbo registry moved out of generate.cpp (strata/turbo/registry.hpp)
   ${S}/sched/group_policy.cpp   # P4 item 1's third unit: the batch-group policy moved out of generate.cpp (strata/sched/group_policy.hpp)
   ${S}/model/control_vectors.cpp   # P4 item 1's eleventh unit: the control vector loader moved out of generate.cpp (strata/model/control_vectors.hpp)
+  ${S}/platform/host_telemetry.cpp   # P4 item 1's eighth unit: the host-memory telemetry + the disk/IO probes moved out of generate.cpp (strata/platform/host_telemetry.hpp)
   ${S}/mem/chunk_plan.cpp   # P4 item 1's twelfth unit: the chunk plan moved out of generate.cpp (strata/mem/chunk_plan.hpp); not CPU-only - it compiles under metal_compat like the prefill sources above
   ${S}/kernels/cpu/pool.cpp ${S}/kernels/cpu/expert_layout.cpp ${S}/kernels/cpu/native_expert.cpp
   ${S}/kernels/cpu/hadamard.cpp ${S}/kernels/cpu/tq_cpu.cpp)   # Gyro: the Hadamard rotation, the scalar trellis rows
