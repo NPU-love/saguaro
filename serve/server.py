@@ -11758,6 +11758,16 @@ def wait_for_stop(stop: threading.Event, step: float = 0.5) -> None:
         time.sleep(step)
 
 
+def close_quietly(what: str, close) -> None:
+    """One close of the stop (issue #4's rule, D-054): a program that does not end cleanly is said in one line and
+    the stop goes on - never a traceback, which would end the server over a closing hiccup.  The atexit sweep
+    (end_spawned) ends whatever is still running either way."""
+    try:
+        close()
+    except Exception as e:                             # noqa: BLE001 - said in one line, never a traceback
+        print(f"[saguaro] stopping: {what} did not end cleanly ({type(e).__name__}: {e})", flush=True)
+
+
 # The programs this server started that must not outlive it (the engine, the vision encoder).  A server that ends -
 # a signal while the engine loads, an exception, sys.exit - ends them on the way out (#1181: a SIGTERM during the load
 # left the engine alone, holding the GPUs and the RAM tier).
@@ -12977,14 +12987,13 @@ def main() -> int:
                 with svc.fifo:
                     pass
         if hasattr(engine, "close"):
-            try:
-                engine.close()
-            except Exception as e:                     # noqa: BLE001 - issue #4: said in one line, never a traceback
-                print(f"[saguaro] stopping: the engine did not end cleanly ({type(e).__name__}: {e})", flush=True)
+            close_quietly("the engine", engine.close)
+        # (D-054: a close that fails is said in one line and the stop goes on - the vision encoder and the MCP servers
+        #  are ended by the atexit sweep either way; a traceback here would end the server over a closing hiccup)
         if vision:
-            vision.close()
+            close_quietly("the vision encoder", vision.close)
         if hub is not None:
-            hub.close()
+            close_quietly("an MCP server", hub.close)
     except KeyboardInterrupt:                          # a second Ctrl+C: at once
         print("[saguaro] stopped at once: the engine ends as its input closes", flush=True)
         return 130
