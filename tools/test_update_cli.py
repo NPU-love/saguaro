@@ -103,7 +103,7 @@ class FakeInstall:
         cache, so nothing migrates); "real" - the real cached_generator reads each folder's CMakeCache.txt (the test
         writes one, so the generator migration sees the folder's real generator); any other string - every folder is
         reported with that generator."""
-        def fake_steps(conf, build_cmd, env, bat, nvcc=None):
+        def fake_steps(conf, build_cmd, env, bat, nvcc=None, clean=None):
             target = build_cmd[build_cmd.index("--target") + 1]
             if fail:
                 return "compiling"                      # (a failed build: cmake_steps returns its output)
@@ -355,8 +355,13 @@ class UpdateOnAFakeInstall(unittest.TestCase):
         new = inst.build / "qfn" / "saguaro-qfn"
         # (the renamed engine has no build stamp record: --update's clean rebuild compiles IT - the engine the
         #  config now names - and that is the one checked here)
-        with patch.object(SG, "compile_engine",
-                          side_effect=lambda *a, **k: checked.append(str(new)) or {}), \
+        def compile_new(*a, **k):
+            checked.append(str(new))
+            new.parent.mkdir(parents=True, exist_ok=True)
+            new.write_text("engine-qfn-after")                        # (the build writes the engine it names)
+            return {}
+
+        with patch.object(SG, "compile_engine", side_effect=compile_new), \
                 patch.object(SG, "refresh_vision", return_value=True):
             rc, warns, oks = self.update_said(inst)
         self.assertEqual(rc, 0)
