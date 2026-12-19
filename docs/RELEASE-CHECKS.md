@@ -355,6 +355,9 @@ new regression; record its figures either way. Every other engine must PASS on e
    or SKIPPED, and every DIFF / SLOW line (investigate before calling the candidate good).
 4. After the release: `maya_golden.py --capture --text-ref <new tag>` per machine and layout (or `--from-tokens` from
    the release's own compare run), so the next nights check against the new release.
+5. Refresh `docs/SPEEDS.md` from the release's card results: where the gate's and the nightly's card numbers for this
+   release are newer than a cell, update the cell - naming the release and the issue/PR in its sub line - and move the
+   older figure to `docs/BENCHMARKS.md`, not deleted. Only measured figures, credited to the reporter.
 
 Saguaro's GLM row is GLM-5.3-Flash only: upstream's full GLM-5.3 (744B) path (`src/core/glm_dsa_*`, and its
 `glm_dsa_bind_widths_test` / `glm_dsa_pack_fast_test` release checks) is not in this tree, so a FULL GLM row needs one
