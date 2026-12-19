@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/card_tests/spec_pipe_exact.py - the spec-pipe exactness card check: with SAGUARO_SPEC_PIPE on, does
+"""tools/card_tests/spec_pipe_exact.py - the spec-pipe exactness card check: with the spec_pipe setting on, does
 a two-card layer split answer the SAME, and what did the window ahead keep?
 
     ./tools/card_tests/spec_pipe_exact.py CONFIG --port 8095
@@ -12,9 +12,9 @@ and counts, and the source-shape pins - is tools/test_spec_pipe_rollback.py).  I
 twice on one port, a test copy of it each time (cardrun: its own log and session folder, no api_key, the
 TEST build's exe when SAGUARO_TEST_EXE names one):
 
-  * off - the config with SAGUARO_SPEC_PIPE=0 (the switch unset is the same arm: off by default)
-  * on  - the same with SAGUARO_SPEC_PIPE=1 and SAGUARO_SPEC_PIPE_ADAPT=0.8, the issue's own test setting
-    (more tuning rides along with --env KEY=VALUE)
+  * off - the config with settings.spec_pipe false (the key unset is the same arm: off by default)
+  * on  - the same with settings.spec_pipe true and spec_pipe_adapt 0.8, the issue's own test setting
+    (more tuning rides along with --env KEY=VALUE for the env knobs that are still env)
 
 and asks each run the same prompts greedily, one at a time - the pipe acts only while ONE conversation
 decodes alone, so the runs never overlap.  The prompts: the four kinds the issue's table has (code, prose,
@@ -22,7 +22,7 @@ JSON, and a copy - a block the answer repeats verbatim, which is where the guess
 fires), or --prompts FILE (a JSON array of strings, or JSONL, one prompt per line).
 
 PASS rests on the engine's own facts:
-  * the on-run's start line says "SAGUARO_SPEC_PIPE: ACTIVE" - a "not taken" line FAILS the check with the
+  * the on-run's start line says "spec_pipe: ACTIVE" - a "not taken" line FAILS the check with the
     engine's reason (the pipe needs a two-card split: --batch 2 or more in two groups, one stage pair; a
     4-card config says so here, and the N-card design - the plan's step 3 - is what would lift it);
   * the on-run's log carries the batch summary's window-ahead line - on an ACTIVE run its absence FAILS
@@ -33,7 +33,7 @@ PASS rests on the engine's own facts:
     tokens cannot move (the author's check; this is its observable form).
 
 The engine's own counters ride along as evidence, not gates: the batch summary's
-"SAGUARO_SPEC_PIPE: N windows started ahead (M from copied text), K kept (P%)" line's numbers (the keep
+"spec_pipe: N windows started ahead (M from copied text), K kept (P%)" line's numbers (the keep
 rate is the gain's driver - the issue's table: copy ~94 %, prose ~35 %) and each run's rows/s line.
 
 NOT covered here, said so: the author's state-fingerprint check compared the state after each verdict
@@ -54,11 +54,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cardrun                     # noqa: E402
 
-# the start line the engine writes when the switch is on (generate.cpp's SPEC_PIPE block): ACTIVE, or the
+# the start line the engine writes when the setting is on (generate.cpp's spec_pipe block): ACTIVE, or the
 # gate that refuses it named with the reason
-START_RE = re.compile(r"saguaro generate: SAGUARO_SPEC_PIPE(?: is on but not taken - (.+)|: ACTIVE)")
+START_RE = re.compile(r"saguaro generate: spec_pipe(?: is on but not taken - (.+)|: ACTIVE)")
 # the batch summary's window-ahead line (generate.cpp's idle block)
-SUMMARY_RE = re.compile(r"SAGUARO_SPEC_PIPE: (\d+) windows started ahead \((\d+) from copied text\), "
+SUMMARY_RE = re.compile(r"spec_pipe: (\d+) windows started ahead \((\d+) from copied text\), "
                         r"(\d+) kept \((\d+)%\)")
 
 # the issue's four kinds, greedy: code, prose, JSON, and a copy (the answer repeats a block verbatim - the
@@ -112,27 +112,34 @@ def load_prompts(path: str | None) -> list:
     return out
 
 
-def arm_env(arm: str, extra: list) -> dict:
-    """The arm's env: off = SAGUARO_SPEC_PIPE=0, on = the issue's test setting; --env KEY=VALUE rides on
-    both (the tuning the manager wants to see)."""
+def arm_overrides(arm: str, extra: list) -> tuple[dict, dict]:
+    """The arm's settings-block overrides and its env additions (settings-1311-env-to-toml: the spec-pipe
+    family is the config's "settings" block now - the env switch is gone): off = spec_pipe false (the key
+    unset is the same arm: off by default), on = the issue's test setting (spec_pipe true,
+    spec_pipe_adapt 0.8); --env KEY=VALUE rides on both arms' env - the converted knobs are settings, the
+    passthrough carries the env knobs that are still env."""
+    settings = {"spec_pipe": arm == "on"}
+    if arm == "on":
+        settings["spec_pipe_adapt"] = 0.8
     env = {}
     for kv in extra:
         if "=" not in kv:
             raise ValueError(f"--env wants KEY=VALUE, got {kv!r}")
         k, v = kv.split("=", 1)
         env[k] = v
-    env["SAGUARO_SPEC_PIPE"] = "0" if arm == "off" else "1"
-    if arm == "on":
-        env.setdefault("SAGUARO_SPEC_PIPE_ADAPT", "0.8")
-    return env
+    return settings, env
 
 
 def run_arm(name: str, cfg: dict, prompts: list, out: Path, port: int, exe: str | None,
-            max_tokens: int, env: dict) -> dict:
-    """One arm: a test copy of `cfg` with `env` merged over its own, on `port`, asked `prompts` greedily,
-    one at a time.  Returns its answers and the engine log's facts."""
+            max_tokens: int, settings: dict, env: dict) -> dict:
+    """One arm: a test copy of `cfg` with the arm's settings over its own "settings" block and its `env`
+    over its own "env", on `port`, asked `prompts` greedily, one at a time.  Returns its answers and the
+    engine log's facts."""
     out.mkdir(parents=True, exist_ok=True)
     run_cfg = json.loads(json.dumps(cfg))
+    run_settings = dict(run_cfg.get("settings") or {})
+    run_settings.update(settings)
+    run_cfg["settings"] = run_settings
     run_env = dict(run_cfg.get("env") or {})
     run_env.update(env)
     run_cfg["env"] = run_env
@@ -180,7 +187,7 @@ def main(argv: list) -> int:
     a = cardrun.parse_common("spec-pipe-exact", argv, desc=__doc__, extra=[
         (["--prompts"], {"default": None, "help": "a JSON array or JSONL of prompts (default: the built-in four kinds)"}),
         (["--max-tokens"], {"type": int, "default": 400, "help": "each prompt's answer cap (default 400; the issue's long runs went to 900)"}),
-        (["--env"], {"action": "append", "default": [], "help": "KEY=VALUE over both arms' env (e.g. SAGUARO_SPEC_PIPE_ROWS=4)"}),
+        (["--env"], {"action": "append", "default": [], "help": "KEY=VALUE over both arms' env (the env knobs that are still env; the spec-pipe family is the config's settings block now)"}),
     ])
     out = Path(a.out)
     if str(out) in ("", ".", ".."):
@@ -189,7 +196,7 @@ def main(argv: list) -> int:
     try:
         cfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
         if cardrun.family_of(cfg) != "qfn":
-            raise ValueError(f"this check is for the Qwen engine (SAGUARO_SPEC_PIPE lives in engines/qfn); "
+            raise ValueError(f"this check is for the Qwen engine (the spec_pipe setting lives in engines/qfn); "
                              f"{a.config} is {cardrun.family_of(cfg)}")
         prompts = load_prompts(a.prompts)
         exe = cardrun.test_exe(cfg)
@@ -198,18 +205,19 @@ def main(argv: list) -> int:
         results = {}
         for arm in ("off", "on"):
             print(f"spec-pipe-exact: starting the {arm} arm ...", flush=True)
+            arm_settings, arm_env_over = arm_overrides(arm, a.env)
             results[arm] = run_arm(arm, cfg, prompts, out / arm, a.port, exe, a.max_tokens,
-                                   arm_env(arm, a.env))
+                                   arm_settings, arm_env_over)
     except Exception as e:                                    # noqa: BLE001 - the verdict carries the words
         return cardrun.verdict(False, f"{type(e).__name__}: {e}")
 
     bad, lines = [], []
     on = results["on"]
     if on["not_taken"]:
-        bad.append(f"the pipe did not run: SAGUARO_SPEC_PIPE is on but not taken - {on['not_taken']} "
+        bad.append(f"the pipe did not run: spec_pipe is on but not taken - {on['not_taken']} "
                    "(the check needs a two-card split config: --batch 2 or more in two groups, one stage pair)")
     elif on["no_start_line"]:
-        bad.append("the on-run's engine log has no SAGUARO_SPEC_PIPE start line at all")
+        bad.append("the on-run's engine log has no spec_pipe start line at all")
     else:
         lines.append("the on-run logged ACTIVE")
     s = on["summary"]

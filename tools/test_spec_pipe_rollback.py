@@ -427,9 +427,10 @@ class ShippedSourceShape(unittest.TestCase):
             self.assertRegex(self.mhpp, rf"\b{name}\s*\(")
 
     def test_the_startup_line_and_the_summary_exist(self):
-        self.assertIn("SAGUARO_SPEC_PIPE: ACTIVE", self.gcpp)
-        self.assertIn("SAGUARO_SPEC_PIPE is on but not taken", self.gcpp)
-        self.assertIn("SAGUARO_SPEC_PIPE: %lld windows started ahead", self.gcpp)
+        # settings-1311-env-to-toml: the lines name the setting now (the SAGUARO_SPEC_PIPE env read is gone)
+        self.assertIn("spec_pipe: ACTIVE", self.gcpp)
+        self.assertIn("spec_pipe is on but not taken", self.gcpp)
+        self.assertIn("spec_pipe: %lld windows started ahead", self.gcpp)
 
 
 class CardCheckShape(unittest.TestCase):
@@ -439,25 +440,25 @@ class CardCheckShape(unittest.TestCase):
 
     def test_the_engine_writes_the_lines_the_tool_reads(self):
         gen = GEN_CPP.read_text(encoding="utf-8")
-        self.assertIn('saguaro generate: SAGUARO_SPEC_PIPE: ACTIVE - ', gen)
-        self.assertIn('saguaro generate: SAGUARO_SPEC_PIPE is on but not taken - %s\\n', gen)
-        self.assertIn('"saguaro batch: SAGUARO_SPEC_PIPE: %lld windows started ahead (%lld from copied text), "\n'
+        self.assertIn('saguaro generate: spec_pipe: ACTIVE - ', gen)
+        self.assertIn('saguaro generate: spec_pipe is on but not taken - %s\\n', gen)
+        self.assertIn('"saguaro batch: spec_pipe: %lld windows started ahead (%lld from copied text), "\n'
                       '                                         "%lld kept (%.0f%%)\\n"', gen)
 
     def test_the_tool_regexes_match_the_shapes(self):
         sys.path.insert(0, str(ROOT / "tools" / "card_tests"))
         import spec_pipe_exact as tool                     # noqa: PLC0415 (the path the tool itself sets)
         active = tool.START_RE.search(
-            "saguaro generate: SAGUARO_SPEC_PIPE: ACTIVE - a conversation alone on the two-card layer split: ...")
+            "saguaro generate: spec_pipe: ACTIVE - a conversation alone on the two-card layer split: ...")
         self.assertIsNotNone(active)
         self.assertIsNone(active.group(1))                 # ACTIVE, not a refusal
         refused = tool.START_RE.search(
-            "saguaro generate: SAGUARO_SPEC_PIPE is on but not taken - the split has more than two groups "
+            "saguaro generate: spec_pipe is on but not taken - the split has more than two groups "
             "(the patch handles two cards today)")
         self.assertIsNotNone(refused)
         self.assertIn("more than two groups", refused.group(1))
         summary = tool.SUMMARY_RE.search(
-            "saguaro batch: SAGUARO_SPEC_PIPE: 354 windows started ahead (41 from copied text), 233 kept (66%)")
+            "saguaro batch: spec_pipe: 354 windows started ahead (41 from copied text), 233 kept (66%)")
         self.assertIsNotNone(summary)
         self.assertEqual([int(g) for g in summary.groups()], [354, 41, 233, 66])
 
@@ -477,10 +478,14 @@ class CardCheckShape(unittest.TestCase):
         py_compile.compile(str(ROOT / "tools" / "card_tests" / "spec_pipe_exact.py"), doraise=True)
         sys.path.insert(0, str(ROOT / "tools" / "card_tests"))
         import spec_pipe_exact as tool                     # noqa: PLC0415
-        self.assertEqual(tool.arm_env("off", [])["SAGUARO_SPEC_PIPE"], "0")
-        self.assertEqual(tool.arm_env("on", [])["SAGUARO_SPEC_PIPE"], "1")
-        self.assertEqual(tool.arm_env("on", [])["SAGUARO_SPEC_PIPE_ADAPT"], "0.8")
-        self.assertNotIn("SAGUARO_SPEC_PIPE_ADAPT", tool.arm_env("off", []))
+        # settings-1311-env-to-toml: the arms are settings-block overrides now (the env switch is gone)
+        off_settings, off_env = tool.arm_overrides("off", [])
+        on_settings, on_env = tool.arm_overrides("on", [])
+        self.assertEqual(off_settings, {"spec_pipe": False})
+        self.assertEqual(on_settings["spec_pipe"], True)
+        self.assertEqual(on_settings["spec_pipe_adapt"], 0.8)
+        self.assertNotIn("spec_pipe_adapt", off_settings)
+        self.assertEqual(off_env, {})
 
 
 if __name__ == "__main__":

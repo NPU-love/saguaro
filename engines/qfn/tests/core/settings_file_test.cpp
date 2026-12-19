@@ -80,7 +80,10 @@ int main() {
     for (const char* k : {"memory_mode", "oom_priority", "ram_cap_mib", "vram_cap_mib",
                           "full_context_conversations", "ignore_machine_profile", "turbo",
                           "host", "port", "sampling", "vision", "max_context",
-                          "no_peer"})
+                          "no_peer", "spec_pipe", "spec_pipe_rows", "spec_pipe_chain", "spec_pipe_gate",
+                          "spec_pipe_copy", "spec_pipe_copy_rows", "spec_pipe_adapt", "spec_pipe_rows_lo",
+                          "spec_pipe_gate_lo", "hc_p40", "qkv_packed", "p40_shgate", "attn_p40", "p40_expert",
+                          "router_p40", "router_p40_dry", "scores_p40", "topk_p40"})
         CHECK(settings_key_known(k));
     CHECK(!settings_key_known("force_config"));
     CHECK(!settings_key_known("force"));
@@ -99,7 +102,26 @@ int main() {
                 "vram_cap_mib": [8192, 0, 4096],
                 "full_context_conversations": 2,
                 "ignore_machine_profile": true,
-                "turbo": {"available": true, "level": {"drop": 3, "skip": "ssd"}}
+                "turbo": {"available": true, "level": {"drop": 3, "skip": "ssd"}},
+                "no_peer": true,
+                "spec_pipe": true,
+                "spec_pipe_rows": 6,
+                "spec_pipe_chain": 5,
+                "spec_pipe_gate": 0.8,
+                "spec_pipe_copy": 4,
+                "spec_pipe_copy_rows": 7,
+                "spec_pipe_adapt": 0.5,
+                "spec_pipe_rows_lo": 3,
+                "spec_pipe_gate_lo": 0.3,
+                "hc_p40": "on",
+                "qkv_packed": "off",
+                "p40_shgate": false,
+                "attn_p40": false,
+                "p40_expert": false,
+                "router_p40": 8,
+                "router_p40_dry": false,
+                "scores_p40": false,
+                "topk_p40": false
             }
         })", s);
         CHECK(s.memory_mode == "dedicated");
@@ -108,6 +130,15 @@ int main() {
         CHECK(s.vram_cap_mib.size() == 3 && s.vram_cap_mib[0] == 8192 && s.vram_cap_mib[1] == 0 &&
               s.vram_cap_mib[2] == 4096);
         CHECK(s.full_context_conversations == 2);
+        // settings-1311-env-to-toml: the converted kernel switches read into Settings::switches (the
+        // engine publishes them into kernel_settings.hpp's store; no_peer is the setup's - checked, not held)
+        CHECK(s.switches.spec_pipe && s.switches.spec_pipe_rows == 6 && s.switches.spec_pipe_chain == 5);
+        CHECK(s.switches.spec_pipe_gate == 0.8 && s.switches.spec_pipe_copy == 4 && s.switches.spec_pipe_copy_rows == 7);
+        CHECK(s.switches.spec_pipe_adapt == 0.5 && s.switches.spec_pipe_rows_lo == 3 && s.switches.spec_pipe_gate_lo == 0.3);
+        CHECK(s.switches.hc_p40 == "on" && s.switches.qkv_packed == "off");
+        CHECK(!s.switches.p40_shgate && !s.switches.attn_p40 && !s.switches.p40_expert);
+        CHECK(s.switches.router_p40 == 8 && !s.switches.router_p40_dry);
+        CHECK(!s.switches.scores_p40 && !s.switches.topk_p40);
     }
 
     // the defaults: no block at all (a 1.3.10 config), an empty block, a null block - and the sentinel's
@@ -167,6 +198,32 @@ int main() {
     refuses(R"({"settings": {"full_context_conversations": 1.5}})", "settings.full_context_conversations");
     refuses(R"({"settings": {"ignore_machine_profile": "true"}})", "settings.ignore_machine_profile");
     refuses(R"({"settings": {"turbo": 5}})", "settings.turbo");
+    // settings-1311-env-to-toml: the converted keys carry the schema's types and ranges (the engine's
+    // clamps' bounds for the spec-pipe rows, the three-valued pair's choices, no_peer the setup's bool)
+    refuses(R"({"settings": {"no_peer": "yes"}})", "settings.no_peer");
+    refuses(R"({"settings": {"spec_pipe": 1}})", "settings.spec_pipe");
+    refuses(R"({"settings": {"spec_pipe_rows": 1}})", "settings.spec_pipe_rows");
+    refuses(R"({"settings": {"spec_pipe_rows": 9}})", "settings.spec_pipe_rows");
+    refuses(R"({"settings": {"spec_pipe_rows": 4.5}})", "settings.spec_pipe_rows");
+    refuses(R"({"settings": {"spec_pipe_chain": 0}})", "settings.spec_pipe_chain");
+    refuses(R"({"settings": {"spec_pipe_chain": 8}})", "settings.spec_pipe_chain");
+    refuses(R"({"settings": {"spec_pipe_copy": -1}})", "settings.spec_pipe_copy");
+    refuses(R"({"settings": {"spec_pipe_copy_rows": 9}})", "settings.spec_pipe_copy_rows");
+    refuses(R"({"settings": {"spec_pipe_rows_lo": 1}})", "settings.spec_pipe_rows_lo");
+    refuses(R"({"settings": {"spec_pipe_gate": "0.69"}})", "settings.spec_pipe_gate");
+    refuses(R"({"settings": {"spec_pipe_adapt": -0.5}})", "settings.spec_pipe_adapt");
+    refuses(R"({"settings": {"spec_pipe_gate_lo": -0.1}})", "settings.spec_pipe_gate_lo");
+    refuses(R"({"settings": {"hc_p40": "maybe"}})", "settings.hc_p40");
+    refuses(R"({"settings": {"hc_p40": 1}})", "settings.hc_p40");
+    refuses(R"({"settings": {"qkv_packed": "yes"}})", "settings.qkv_packed");
+    refuses(R"({"settings": {"p40_shgate": "true"}})", "settings.p40_shgate");
+    refuses(R"({"settings": {"attn_p40": 0}})", "settings.attn_p40");
+    refuses(R"({"settings": {"p40_expert": 0}})", "settings.p40_expert");
+    refuses(R"({"settings": {"router_p40": -1}})", "settings.router_p40");
+    refuses(R"({"settings": {"router_p40": 17}})", "settings.router_p40");
+    refuses(R"({"settings": {"router_p40_dry": 1}})", "settings.router_p40_dry");
+    refuses(R"({"settings": {"scores_p40": "off"}})", "settings.scores_p40");
+    refuses(R"({"settings": {"topk_p40": "off"}})", "settings.topk_p40");
 
     // p3-force UPDATE 1 (Ken 12-17, D-041): force_config is WITHDRAWN - an old config naming it is
     // accepted: the reader warns about the key once on stderr and otherwise ignores it, whatever its value

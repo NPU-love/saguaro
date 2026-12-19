@@ -841,15 +841,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_COST
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_COST_TABLE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_DEPTH
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_DRAFT_RULE
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_ADAPT
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_CHAIN
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_COPY
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_COPY_ROWS
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_GATE
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_GATE_LO
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_ROWS
-engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_PIPE_ROWS_LO
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_TRACE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_T_CYCLE
 engines/qfn/src/program/generate.cpp	SAGUARO_SPEC_WATCH

@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "strata/core/kernel_settings.hpp"   // settings-1311-env-to-toml: the kernel switches (Settings::switches)
 #include "strata_fmt/sf_json.h"   // the tree's JSON reader (src/strata_fmt/sf_json.h)
 
 namespace strata::core {
@@ -48,6 +49,11 @@ struct Settings {
                                             ///< sentinel (or an absent key) resolves to the config's
                                             ///< "parallel" - 1 when the config has none (the server's
                                             ///< --batch 1 default, qfn_engine.py's parallel_args)
+    KernelSwitches switches;                ///< settings-1311-env-to-toml: the kernel switches 1.3.11's
+                                            ///< env reads became (1.3.11's P40 kernels + the spec-pipe);
+                                            ///< generate.cpp publishes them into strata/core/kernel_settings.hpp's
+                                            ///< store for the kernel-side readers, and its batch pump reads
+                                            ///< the spec-pipe family from here
 };
 
 /// The keys the engine knows: config/settings.toml's top-level entries (p2a).  The five Settings maps are
@@ -72,6 +78,10 @@ inline constexpr const char* kSettingsKeys[] = {
     // no_peer (config/settings.toml's converted section; the kernel readers take the switches from
     // strata/core/kernel_settings.hpp's store, which generate.cpp publishes from the loaded settings)
     "no_peer",
+    "spec_pipe", "spec_pipe_rows", "spec_pipe_chain", "spec_pipe_gate", "spec_pipe_copy",
+    "spec_pipe_copy_rows", "spec_pipe_adapt", "spec_pipe_rows_lo", "spec_pipe_gate_lo",
+    "hc_p40", "qkv_packed", "p40_shgate", "attn_p40", "p40_expert", "router_p40", "router_p40_dry",
+    "scores_p40", "topk_p40",
 };
 
 inline bool settings_key_known(const std::string& key) {
@@ -213,6 +223,74 @@ inline bool load_settings_file(const std::string& path, Settings& out, std::stri
                 error = "settings.no_peer: expected a bool";
                 return false;
             }
+        } else if (key == "spec_pipe" || key == "p40_shgate" || key == "attn_p40" || key == "p40_expert" ||
+                   key == "router_p40_dry" || key == "scores_p40" || key == "topk_p40") {
+            // settings-1311-env-to-toml: the on/off kernel switches (1.3.11's SAGUARO_* reads whose
+            // "0" answered off; the schema's defaults are on, the env-unset behaviour).
+            if (value.t != strata_fmt::JVal::BOOL) {
+                error = "settings." + key + ": expected a bool";
+                return false;
+            }
+            if (key == "spec_pipe") s.switches.spec_pipe = value.b;
+            else if (key == "p40_shgate") s.switches.p40_shgate = value.b;
+            else if (key == "attn_p40") s.switches.attn_p40 = value.b;
+            else if (key == "p40_expert") s.switches.p40_expert = value.b;
+            else if (key == "router_p40_dry") s.switches.router_p40_dry = value.b;
+            else if (key == "scores_p40") s.switches.scores_p40 = value.b;
+            else s.switches.topk_p40 = value.b;
+        } else if (key == "spec_pipe_rows" || key == "spec_pipe_copy_rows" || key == "spec_pipe_rows_lo") {
+            // the schema's range is the engine's clamp's bounds (kVerifyMaxT = 8); generate.cpp still
+            // clamps, so a value at the bound needs no second story
+            if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 2 || value.inum > 8) {
+                error = "settings." + key + ": expected an integer of 2..8";
+                return false;
+            }
+            if (key == "spec_pipe_rows") s.switches.spec_pipe_rows = value.inum;
+            else if (key == "spec_pipe_copy_rows") s.switches.spec_pipe_copy_rows = value.inum;
+            else s.switches.spec_pipe_rows_lo = value.inum;
+        } else if (key == "spec_pipe_chain") {
+            if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 1 || value.inum > 7) {
+                error = "settings.spec_pipe_chain: expected an integer of 1..7";
+                return false;
+            }
+            s.switches.spec_pipe_chain = value.inum;
+        } else if (key == "spec_pipe_copy") {
+            if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 0) {
+                error = "settings.spec_pipe_copy: expected an integer of at least 0";
+                return false;
+            }
+            s.switches.spec_pipe_copy = value.inum;
+        } else if (key == "spec_pipe_gate" || key == "spec_pipe_adapt" || key == "spec_pipe_gate_lo") {
+            if (value.t != strata_fmt::JVal::NUM) {
+                error = "settings." + key + ": expected a number";
+                return false;
+            }
+            const double v = value.f();
+            if (key != "spec_pipe_gate" && v < 0.0) {   // adapt and gate_lo: 0 is the documented floor
+                error = "settings." + key + ": expected a number of at least 0";
+                return false;
+            }
+            if (key == "spec_pipe_gate") s.switches.spec_pipe_gate = v;
+            else if (key == "spec_pipe_adapt") s.switches.spec_pipe_adapt = v;
+            else s.switches.spec_pipe_gate_lo = v;
+        } else if (key == "router_p40") {
+            if (value.t != strata_fmt::JVal::NUM || !value.is_int || value.inum < 0 || value.inum > 16) {
+                error = "settings.router_p40: expected an integer of 0..16 (0: off, 8: eight warps, 16: sixteen)";
+                return false;
+            }
+            s.switches.router_p40 = value.inum;
+        } else if (key == "hc_p40" || key == "qkv_packed") {
+            // the three-valued pair: the env's unset (auto) / "0" (off) / anything else (forced on)
+            if (value.t != strata_fmt::JVal::STR) {
+                error = "settings." + key + ": expected a string";
+                return false;
+            }
+            if (value.s != "auto" && value.s != "on" && value.s != "off") {
+                error = "settings." + key + ": expected \"auto\", \"on\" or \"off\", got \"" + value.s + "\"";
+                return false;
+            }
+            if (key == "hc_p40") s.switches.hc_p40 = value.s;
+            else s.switches.qkv_packed = value.s;
         }
     }
     out = s;

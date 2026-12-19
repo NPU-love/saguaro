@@ -4050,6 +4050,11 @@ int main(int argc, char** argv) {
 #endif
         }
     }
+    // settings-1311-env-to-toml: the kernel switches the loaded settings carry go into the store the P40
+    // kernels' and the spec-pipe's readers consult (strata/core/kernel_settings.hpp); without
+    // --settings-file the store already holds the schema's defaults (= the env-unset behaviour), and
+    // publishing keeps one story.
+    strata::core::publish_kernel_switches(o.settings.switches);
     // p3-memory-modes (step 2; MEM-11, ARCH 5.6): dedicated mode puts the process-wide HostArena in
     // dedicated mode BEFORE its first use - every chunk registers at load (the plan block's dedicated
     // step's ensure_all) and nothing is ever registered again (ensure_ahead refuses), the elastic pools'
@@ -7835,34 +7840,34 @@ int main(int argc, char** argv) {
                               : std::max(strata::program::batch_groups::piped_mtp_group_rows(
                                              o.batch / n_groups, pm_drafts, strata::kernels::kVerifyMaxT),
                                          batch_mtp ? std::min(o.spec, (int) strata::kernels::kVerifyMaxT) : 1);
-    // SAGUARO_SPEC_PIPE=1: a conversation alone on a layer split over two cards.  While its window runs on the second
-    // card the first one runs the next, made of guesses that suppose every row of it right; a wrong guess is taken back.
-    // (the patch read the names through an env_int(name, default) lambda; the house read shape is the literal
-    // getenv of each name - the switch table's scan (tools/gen_env_switch_table.py) and the repeatable review's
-    // (tools/test_repeatable_switches.py) both see that shape only - so the lambdas take the value read here)
-    auto env_int = [](const char* v, int d) { return v != nullptr && v[0] != '\0' ? std::atoi(v) : d; };
-    const bool spec_pipe = env_int(std::getenv("SAGUARO_SPEC_PIPE"), 0) != 0 && grouped && batch_mtp && n_groups == 2 && stages.size() == 1;
-    const int spec_rows = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_ROWS"), 4), 2, (int) strata::kernels::kVerifyMaxT);
-    const int spec_chain = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_CHAIN"), 7), 1, (int) strata::kernels::kVerifyMaxT - 1);
-    auto env_f = [](const char* v, float d) { return v != nullptr && v[0] != '\0' ? (float) std::atof(v) : d; };
-    const float spec_gate = env_f(std::getenv("SAGUARO_SPEC_PIPE_GATE"), 0.69f);
-    const int spec_copy_rows = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_COPY_ROWS"), 8), 2, (int) strata::kernels::kVerifyMaxT);
-    const int spec_copy = env_int(std::getenv("SAGUARO_SPEC_PIPE_COPY"), 6);   // the shortest match whose text is guessed from (0: never)
-    // SAGUARO_SPEC_PIPE_ADAPT=x (0: off): below a draft acceptance of x (its running mean), the window ahead takes
-    // SAGUARO_SPEC_PIPE_ROWS_LO rows at SAGUARO_SPEC_PIPE_GATE_LO - short and often where the drafts are often wrong
-    const float spec_adapt = env_f(std::getenv("SAGUARO_SPEC_PIPE_ADAPT"), 0.0f);
-    const int spec_rows_lo = std::clamp(env_int(std::getenv("SAGUARO_SPEC_PIPE_ROWS_LO"), 2), 2, (int) strata::kernels::kVerifyMaxT);
-    const float spec_gate_lo = env_f(std::getenv("SAGUARO_SPEC_PIPE_GATE_LO"), 0.2f);
+    // settings.spec_pipe (1.3.11's window ahead, was SAGUARO_SPEC_PIPE): a conversation alone on a layer
+    // split over two cards.  While its window runs on the second card the first one runs the next, made of
+    // guesses that suppose every row of it right; a wrong guess is taken back.  (settings-1311-env-to-toml:
+    // the reads are the config's "settings" block now - o.settings.switches, published into the kernel
+    // readers' store at load; the schema's ranges are the clamps' bounds and the engine still clamps.)
+    const auto& sw = o.settings.switches;
+    const bool spec_pipe_on = sw.spec_pipe;
+    const bool spec_pipe = spec_pipe_on && grouped && batch_mtp && n_groups == 2 && stages.size() == 1;
+    const int spec_rows = std::clamp((int) sw.spec_pipe_rows, 2, (int) strata::kernels::kVerifyMaxT);
+    const int spec_chain = std::clamp((int) sw.spec_pipe_chain, 1, (int) strata::kernels::kVerifyMaxT - 1);
+    const float spec_gate = (float) sw.spec_pipe_gate;
+    const int spec_copy_rows = std::clamp((int) sw.spec_pipe_copy_rows, 2, (int) strata::kernels::kVerifyMaxT);
+    const int spec_copy = (int) sw.spec_pipe_copy;   // the shortest match whose text is guessed from (0: never)
+    // spec_pipe_adapt (0: off): below a draft acceptance of x (its running mean), the window ahead takes
+    // spec_pipe_rows_lo rows at spec_pipe_gate_lo - short and often where the drafts are often wrong
+    const float spec_adapt = (float) sw.spec_pipe_adapt;
+    const int spec_rows_lo = std::clamp((int) sw.spec_pipe_rows_lo, 2, (int) strata::kernels::kVerifyMaxT);
+    const float spec_gate_lo = (float) sw.spec_pipe_gate_lo;
     // The startup line (the card test's proof it ran, the route window's shape): ACTIVE when the window ahead runs,
-    // else SAGUARO_SPEC_PIPE=1 says which gate refuses it - one reason each, in the order the gates run above.
-    if (env_int(std::getenv("SAGUARO_SPEC_PIPE"), 0) != 0) {
+    // else spec_pipe = true says which gate refuses it - one reason each, in the order the gates run above.
+    if (spec_pipe_on) {
         if (spec_pipe)
-            std::fprintf(stderr, "saguaro generate: SAGUARO_SPEC_PIPE: ACTIVE - a conversation alone on the two-card "
+            std::fprintf(stderr, "saguaro generate: spec_pipe: ACTIVE - a conversation alone on the two-card "
                                  "layer split: the next window starts on the first card from the MTP drafts (or copied "
                                  "text) while the second card finishes the current one; a wrong guess is rolled back "
                                  "(the verdict gates every row, so the tokens are the same)\n");
         else
-            std::fprintf(stderr, "saguaro generate: SAGUARO_SPEC_PIPE is on but not taken - %s\n",
+            std::fprintf(stderr, "saguaro generate: spec_pipe is on but not taken - %s\n",
                          !grouped ? "the batch is not grouped over cards (it needs --batch 2 or more in more than "
                                      "one group: the layer split)"
                          : !batch_mtp ? "--batch-mtp is off (the window ahead is made of MTP drafts)"
@@ -17383,8 +17388,8 @@ vs.d_skip_usage = gs.d_skip_usage;
             std::array<int32_t, strata::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP proposal
             bool draft_ready = false;
             bool spec_set = false;         ///< ... and spec_sure is final
-            int spec_sure = 0;             ///< SAGUARO_SPEC_PIPE: drafts landed that clear the gate, the round maybe still running
-            float spec_acc = 0.75f;        ///< SAGUARO_SPEC_PIPE_ADAPT: the running mean of its windows' draft acceptance
+            int spec_sure = 0;             ///< spec_pipe: drafts landed that clear the gate, the round maybe still running
+            float spec_acc = 0.75f;        ///< spec_pipe_adapt: the running mean of its windows' draft acceptance
             int n_draft = 1;               ///< SAGUARO_PIPED_MTP: how many of `draft` are proposals
             int64_t p = 0;                 ///< its position
             int64_t produced = 0, max_new = 0;
@@ -20425,7 +20430,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             int round_kept = 0;
             int drafting = 0;               ///< slots whose drafts are running (dpend): its next window waits for them
             bool dpend[strata::kernels::kVerifyMaxT] = {};
-            int ahead = -1;                 ///< SAGUARO_SPEC_PIPE: the group whose window supposes this one's rows right
+            int ahead = -1;                 ///< spec_pipe: the group whose window supposes this one's rows right
             bool doomed = false;            ///< ... this window's guesses were wrong: it ends with its stage
             bool dpass = false;             ///< SAGUARO_MTP_DRAFT_PASSES: its drafts in flight run as the runner's pass round
             Clock::time_point started, picked, landed{};   ///< first launch, picks in, drafts in
@@ -20806,7 +20811,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                     strata::platform::protocol_printf("ERR batch MTP slot %d: %s\n", b, err.empty() ? "the draft launch failed" : err.c_str());
                     return false;
                 }
-                // (SAGUARO_SPEC_PIPE: a window of guesses ran under the other group's number; the slot's drafts are its own's)
+                // (spec_pipe: a window of guesses ran under the other group's number; the slot's drafts are its own's)
                 PGroup& DG = spec_pipe ? pg[(size_t) grp_of[(size_t) b]] : G;
                 int dt = t;
                 if (&DG != &G) { dt = 0; while (DG.dpend[dt]) ++dt; DG.slot[dt] = b; }
@@ -20818,7 +20823,7 @@ vs.d_skip_usage = gs.d_skip_usage;
             // (its own rows and accepts, as a landed round's lesson), or the lookup rate freezes at the value that
             // started the skipping and a bad decision can never be unlearned.  Nothing is in flight for the group,
             // so the lesson is taken here rather than at pm_collect's landing.
-            if (!spec_pipe && sfx_skipped && G.drafting == 0) {   // (SAGUARO_SPEC_PIPE: as the landing's lesson, below)
+            if (!spec_pipe && sfx_skipped && G.drafting == 0) {   // (spec_pipe: as the landing's lesson, below)
                 G.landed = Clock::now();
                 learn_round(G.round, G.round_kept,
                             std::chrono::duration<double, std::milli>(G.landed - G.started).count());
@@ -21415,7 +21420,7 @@ vs.d_skip_usage = gs.d_skip_usage;
                              (long long) bt_rows, wall, 1000.0 * bt_rows / std::max(wall, 1e-9));
                 stage_pool_note();
                 if (spec_pipe)
-                    std::fprintf(stderr, "saguaro batch: SAGUARO_SPEC_PIPE: %lld windows started ahead (%lld from copied text), "
+                    std::fprintf(stderr, "saguaro batch: spec_pipe: %lld windows started ahead (%lld from copied text), "
                                          "%lld kept (%.0f%%)\n", sp_launched, sp_copy, sp_kept,
                                  100.0 * (double) sp_kept / (double) std::max<long long>(sp_launched, 1));
                 if (spec_pipe) for (int k = 0; k < 2; ++k) {
