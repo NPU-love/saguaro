@@ -90,10 +90,21 @@ wire/, no tuning/ file touched; no test weakened.
 
 ## 5. Open questions
 
-1. **Figures drift, by design, and the reconcile must bound them.** The weights row now also counts the
-   drafter's weight buffers (the old sum was W_ + Q8_ only); prompt counts the prompt GEMM's standalone
-   buffers and the prompt chain's (the old figure was the stream's standalone_bytes_ only, 0 in the arena).
-   Both are truer counts of what the process holds; neither was measurable here.
+1. **Figures drift, by design, and the reconcile must bound them.** The full drift list (every item a truer
+   count of what the process holds; none was measurable here):
+   - **weights row**: the old sum was W_ + Q8_ only; it now also counts the drafter's weight buffers
+     (mnorm_, mq8_, Wm_, Wme_), plekw_ (the PLE conv weight, window.cpp), the dense buffer (stream.cpp), and -
+     the largest term - the host code's routed device copies: on Metal the shared host still uploads them
+     (spec.weights_mapped_own_residency is false in production, set true only in tests/mu7_host_residency_test.cpp)
+     under Scope Owner::weights (weights.cpp), the routed cudaMalloc records them Where::unified, and
+     purge_device_allocations (gpu/runtime.cpp) frees them WITHOUT un-recording (open question 2's mechanism) - so
+     the row, and the Monitor's line with it, carries the purged copies too.
+   - **prompt row**: the old figure was the stream's standalone_bytes_ only (0 in the arena); it now counts the
+     prompt GEMM's standalone buffers, the prompt chain's, and the MTP prefill's embedding rows (window.cpp).
+   - **pool row**: the Ledger's current chunk bytes differ in shape from the old arena_live_ (original minus
+     retired, stream.h) after give-way/grow_back rewraps, and the row now carries the smap term (stream.cpp).
+   Open question 2 frames the host's routed records as a reconcile suspect; the Monitor's own line is affected
+   the same way - read the drift list with it when the Mac's GM reconcile (MU-1's acceptance) sees these first.
 2. **The Metal ledger carries the host code's routed records too** (kRouteUnified: on Metal every routed
    cudaX allocation is Where::unified). Two consequences the reconcile will see: the host's device weight
    copies are recorded at upload and NOT un-recorded when purge_device_allocations frees them (the route
