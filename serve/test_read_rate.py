@@ -699,47 +699,8 @@ class StraddlingStepIsSpread(unittest.TestCase):
         self.assertGreater(rate, 1500)
 
 
-class RestoredConversationIsNotARead(unittest.TestCase):
-    """Live 11-20 15:30: a 200,520-token conversation read back from disk, then 3,155 new tokens; without a RESUME
-    the solo path must not count positions (it counted 33,112 -> a 6,622 tok/s peak); the exact count lands at the end."""
-
-    def test_no_resume_no_counting(self):
-        # (was a pin over server.py's source; P1 item 7: it runs - the real driver over canned lines: a restored
-        # conversation's PP positions (no RESUME, no new_read= fields) count nothing while it reads; the exact
-        # figures at its end (RDONE) are the count.)
-        eng, got = qfn_harness([
-            "PP 200620 203675 3000 450.0",
-            "PP 203674 203675 8000 480.0",
-            "RDONE rid=0 new=3155 ms=7950.0",
-            "T 7",
-            "DONE 1 203675 8100.0 5.0 stop 0 0 200520 12 20 0 0 0.0 3155 0"])
-        [t for t in eng.generate(list(range(203675)), 1, {}, threading.Event()) if t is not None]
-        self.assertEqual([g[0] for g in got], [3155])     # (the read's own tokens, once: RDONE's exact close)
-        self.assertTrue(got[0][2])                        # (and it is the exact close)
-        self.assertAlmostEqual(got[0][1], 3155 / 7.95)    # (its rate: the engine's own clock)
-
-
-def qfn_harness(lines):
-    """The real QfnEngine (its driver behind a fake engine) over canned stdout lines: -> (engine, got).
-    `got` collects every on_read call the adapter makes, the way the Service's hook would see it."""
-    import io
-    from types import SimpleNamespace
-    cls = _qfn_engine_class()
-    eng = cls.__new__(cls)
-    eng.proc = SimpleNamespace(stdin=io.StringIO(), poll=lambda: None)
-    eng.lines = queue.Queue()
-    for ln in lines:
-        eng.lines.put(ln)
-    eng.can_stop = False
-    eng.max_context = 262144
-    eng.silence_s = 0.0
-    eng.last = {}
-    eng.batch = 0
-    eng._tls = threading.local()
-    eng._reader = threading.get_ident()          # (this thread reads its prompt: what _take_control marks)
-    got = []
-    eng._tls.on_read = lambda n, ts=None, ex=False, prov=False, rms=None: got.append((n, ts, ex, prov, rms))
-    return eng, got
+# (qfn_harness - the QFN driver's solo GEN path over canned lines - went with that path: PLAN-p3-delete-solo-session;
+#  RestoredConversationIsNotARead and the solo_* cases below with it.  The slot reads' counts are the BRP/BRA cases.)
 
 
 class PerRequestEngineStats(unittest.TestCase):
@@ -749,62 +710,9 @@ class PerRequestEngineStats(unittest.TestCase):
     positions (which looked like reads: the 596/596 rows, the 6622 and 2680 tok/s peaks) count nothing; only
     new_read over read_ms does - per chat, summed for the live total, and the peak comes from those."""
 
-    def test_solo_restored_conversation_counts_only_new_read(self):
-        # a 200,520-token conversation restored from disk, 3,155 tokens read: the PP positions say 200620...203674
-        # (the old RESUME path could not use any of it - no RESUME on a restore), the new fields say 100...3154
-        eng, got = qfn_harness([
-            "PP 200620 203675 3000 450.0 new_read=100 read_ms=2900.0 rid=1",
-            "PP 203674 203675 8000 480.0 new_read=3154 read_ms=7900.0 rid=1",
-            "RDONE rid=1 new=3155 ms=7950.0",
-            "T 7",
-            "DONE 1 203675 8100.0 5.0 stop 0 0 200520 12 20 0 0 0.0 3155 0 chunk=0 experts_streamed=0"])
-        [t for t in eng.generate(list(range(203675)), 1, {}, threading.Event()) if t is not None]
-        self.assertEqual([g[0] for g in got], [100, 3154, 3155])         # the engine's own counts, step by step
-        self.assertEqual(got[0][4], 2900.0)                              # ... each with its own running time
-        self.assertTrue(got[2][2])                                       # RDONE is the exact close
-        self.assertAlmostEqual(got[2][1], 3155 / 7.95)                   # its rate: new_read over read_ms
-
-    def test_solo_service_records_the_engine_pair(self):
-        svc = make_svc()
-        eng, _ = qfn_harness([
-            "PP 200620 203675 3000 450.0 new_read=100 read_ms=2900.0 rid=1",
-            "RDONE rid=1 new=3155 ms=7950.0",
-            "T 7",
-            "DONE 1 203675 8100.0 5.0 stop 0 0 200520 12 20 0 0 0.0 3155 0 chunk=0 experts_streamed=0"])
-        t = [1000.0]
-        with unittest.mock.patch("serve.server.time.time", lambda: t[0]):
-            stat = reader(RequestStat())
-            svc.running.add(stat)
-            svc.status.update(busy=True)
-            svc._read_start(stat)
-            eng._tls.on_read = lambda n, ts=None, ex=False, prov=False, rms=None: svc._note_read(
-                stat, n, ts, ex, prov, rms)
-            [x for x in eng.generate(list(range(203675)), 1, {}, threading.Event()) if x is not None]
-            self.assertEqual(stat.read_pos, 3155)                        # only the read's own tokens
-            self.assertEqual(svc._read_counted(stat), 3155)
-            self.assertEqual(stat.read_engine, (3155, 7950.0))           # the exact pair: the DONE row's figure
-            # PLAN-f8: the live rate is the per-second sample of the tokens that landed - not the wall clock
-            # of the turn, and not the engine pair (that is the row's figure when the read closes)
-            t[0] += 1.0
-            self.assertAlmostEqual(svc._prefill_tok_s(), 3155.0)         # 3155 booked in that second
-            self.assertAlmostEqual(svc._own_read_rate(stat, t[0], 0), 3155.0)
-
     def test_qwen4_runtime_lines_count_their_read(self):
-        # the solo PP lines: PP <done> <fresh> counts this request's own tokens, new_read= / read_ms= the
-        # same over its own read time, RDONE the exact close (before 1.2.11 nothing counted: no read tok/s at all)
-        eng, got = qfn_harness([
-            "INFO ctx_source=none ctx_reused=0 ctx_prompt=6000", "RESUME 0",
-            "PP 2048 6000 900 2275.6 new_read=2048 read_ms=900.0 rid=0",
-            "PP 6000 6000 2500 2400.0 new_read=6000 read_ms=2400.0 rid=0",
-            "RDONE rid=0 new=6000 ms=2400.0",
-            "T 7",
-            "DONE 1 6000 2500.0 5.0 stop 0 0 0 0 0 0 0 0.0 6000 0"])
-        [t for t in eng.generate(list(range(6000)), 1, {}, threading.Event()) if t is not None]
-        self.assertEqual([g[0] for g in got], [2048, 6000, 6000])
-        self.assertTrue(got[2][2])
-        self.assertAlmostEqual(got[2][1], 6000 / 2.4)
-        # (the two generate.cpp source pins this test ended with are gone - P1 item 7: the engine's own PP and
-        # RDONE statements run here, host-compiled over stubbed read figures; CPU only, no engine build)
+        # (the driver half - the solo PP lines counted by the GEN path - went with that path, PLAN-p3-delete-solo-
+        #  session; the engine's own PP and RDONE statements still run here, host-compiled over stubbed read figures)
         if engine_lines.compiler() is None:
             self.skipTest("a host C++ compiler is needed")
         text = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
@@ -835,18 +743,6 @@ RDONE
         self.assertEqual(run.stdout.splitlines(),
                          ["PP 6000 6000 2500 2400.0 new_read=6000 read_ms=2400.0 rid=0 stage_ms=12.5",
                           "RDONE rid=0 new=6000 ms=2400.0 stage_ms=12.5"], run.stdout)
-
-    def test_solo_old_engine_fallback_untouched(self):
-        # an engine before the fields: no new_read anywhere, so the RESUME base keeps working exactly as before
-        eng, got = qfn_harness([
-            "RESUME 2000",
-            "PP 3000 6000 1000 1000.0",
-            "PP 6000 6000 2500 2400.0",
-            "T 7",
-            "DONE 1 6000 2600.0 5.0 stop 0 0 2000 12 20 0 0 0.0 4000 0 chunk=0 experts_streamed=0"])
-        [t for t in eng.generate(list(range(6000)), 1, {}, threading.Event()) if t is not None]
-        self.assertEqual([g[0] for g in got], [1000, 4000])              # counted from RESUME's base, as before
-        self.assertIsNone(got[0][4])                                     # (no engine clock on this path)
 
     def test_two_concurrent_admissions_keep_their_own_rates(self):
         # the 596/596 bug: two chats reading at once must not share one reader's rate.  Chat a reads 438 tokens

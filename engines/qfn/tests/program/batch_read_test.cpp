@@ -15,9 +15,8 @@ using strata::program::piped_read_piece;
 using strata::program::admit_turn_cut;
 using strata::program::beside_chunk;
 using strata::program::group_pads_reading;
-using strata::program::slot_admit_direct;
-using strata::program::slot_admit_off;
-using strata::program::SlotAdmitSetup;
+using strata::program::slot_read_serial;
+using strata::program::SlotReadSetup;
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++fails; } } while (0)
@@ -98,21 +97,19 @@ int main() {
     CHECK(!piped_read_lead_in(true, true, -1.0, 400.0));
     CHECK(!piped_read_lead_in(false, true, 0.0, 400.0));
     CHECK(!piped_read_lead_in(true, false, 0.0, 400.0));
-    // slot_admit_off (SAGUARO_SLOT_ADMIT): on unless switched off; each blocker named
+    // slot_read_serial (PLAN-p3-delete-solo-session): every admission reads into its slot; beside the decoding
+    // slots unless a concurrent-read blocker or a missing PLE scratch makes the slots wait for it - named
     {
-        SlotAdmitSetup s;
-        CHECK(slot_admit_off(s) == nullptr);
-        SlotAdmitSetup o = s; o.asked = false; CHECK(slot_admit_off(o) != nullptr);
-        SlotAdmitSetup c = s; c.cvec = true; CHECK(slot_admit_off(c) != nullptr);
-        SlotAdmitSetup h = s; h.head_alias = true; CHECK(slot_admit_off(h) != nullptr);
-        SlotAdmitSetup r = s; r.conc_off = "x"; CHECK(std::strcmp(slot_admit_off(r), "x") == 0);
+        SlotReadSetup s;
+        CHECK(slot_read_serial(s) == nullptr);
+        SlotReadSetup r = s; r.conc_off = "x"; CHECK(std::strcmp(slot_read_serial(r), "x") == 0);
+        SlotReadSetup p = s; p.ple_scratch = false; CHECK(slot_read_serial(p) != nullptr);
+        SlotReadSetup b2 = p; b2.conc_off = "y"; CHECK(std::strcmp(slot_read_serial(b2), "y") == 0);   // the first named
+        // the staged source (Paul's GGUF in place) is a serial setup, not a refusal and not the old way
+        ConcurrentReadSetup cs; cs.staged_source = true;
+        SlotReadSetup st = s; st.conc_off = concurrent_read_off(cs);
+        CHECK(slot_read_serial(st) != nullptr);
     }
-    // slot_admit_direct: text goes into its slot, unless the main context holds `gain` tokens more
-    CHECK(!slot_admit_direct(true, 0, 0, 16384));        // pictures
-    CHECK(slot_admit_direct(false, 0, 0, 16384));
-    CHECK(slot_admit_direct(false, 1000, 17000, 16384));
-    CHECK(!slot_admit_direct(false, 0, 16384, 16384));   // a promoted solo request: its main session holds it
-    CHECK(slot_admit_direct(false, 0, 1 << 20, 0));      // gain 0: always into the slot
     // admit_turn_cut: the last turn token after resume; a short trailing turn of the tail role moves it back
     {
         const std::vector<int32_t> ids = {1, 9, 2, 3, 9, 4, 5, 9, 7, 6};

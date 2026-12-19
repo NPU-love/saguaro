@@ -648,7 +648,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_OVERLAP
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_OVERLAP_RESIDENT
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_OVERLAP_SLOW_US
 engines/qfn/src/program/generate.cpp	SAGUARO_ADAPT_SIGNAL
-engines/qfn/src/program/generate.cpp	SAGUARO_ADMIT_MERGE_FIRST
 engines/qfn/src/program/generate.cpp	SAGUARO_ARENA_MMAP
 engines/qfn/src/program/generate.cpp	SAGUARO_ARENA_RELEASE
 engines/qfn/src/program/generate.cpp	SAGUARO_AUX_CPUS
@@ -822,7 +821,6 @@ engines/qfn/src/program/generate.cpp	SAGUARO_SFX_SKIP
 engines/qfn/src/program/generate.cpp	SAGUARO_SHORT_READS
 engines/qfn/src/program/generate.cpp	SAGUARO_SLOT_ADMIT
 engines/qfn/src/program/generate.cpp	SAGUARO_SLOT_ADMIT_CHUNK
-engines/qfn/src/program/generate.cpp	SAGUARO_SLOT_ADMIT_GAIN
 engines/qfn/src/program/generate.cpp	SAGUARO_SLOT_ADMIT_MULTI
 engines/qfn/src/program/generate.cpp	SAGUARO_SLOT_CKPT_MOVE
 engines/qfn/src/program/generate.cpp	SAGUARO_SLOT_COPY_BATCHSYNC

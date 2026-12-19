@@ -221,12 +221,12 @@ class EngineSourcePins(unittest.TestCase):
 
     def test_vram_reclaim_picks_through_vram_park_pick(self):
         # p3-evict-conversations: the pick's face moved to idle_vram_pick (the conversations' evictables'
-        # ConvCand, cc) - vram_park_pick's rules over them, the same pick as before (evict_conversations_test
-        # pins the parity); the admission's own slot is still a candidate (admit_give).
-        self.assertIn("const int j = strata::program::idle_vram_pick(cc, keep, admit_slot, admit_give);", self.body)
-        self.assertNotIn("b == admit_slot", self.body)       # (rc3's exclusion is gone from the selection)
-        self.assertIn("if ((ag == AdmitGive::First || ag == AdmitGive::Only) && ok(admit)) return admit;", self.hpp)
-        self.assertIn("if (j < 0 && ag == AdmitGive::Last && ok(admit)) return admit;", self.hpp)
+        # ConvCand, cc) - vram_park_pick's rules over them.  PLAN-p3-delete-solo-session: no admission reads in the
+        # main context, so no admission's own slot is offered (admit_slot / admit_give are gone with it)
+        self.assertIn("const int j = strata::program::idle_vram_pick(cc, keep, -1, strata::program::AdmitGive::Never);",
+                      self.body)
+        self.assertNotIn("admit_slot", self.src)
+        self.assertNotIn("admit_give", self.src)
 
     def test_the_park_settles_without_the_take_back(self):
         self.assertIn("elastic_idle(q, false, -1);", self.body)
@@ -236,27 +236,16 @@ class EngineSourcePins(unittest.TestCase):
         self.assertGreater(i_save, 0)
         self.assertLess(i_save, i_trim)                      # (still saved before it parks: no loss)
 
-    def test_admit_give_is_set_only_around_the_first_fit(self):
-        i_set = self.src.find("admit_give = src ? strata::program::AdmitGive::Last : strata::program::AdmitGive::First;")
-        i_fit = self.src.find("const bool solo_fits = !solo_vram_fit || solo_vram_fit(std::min<int64_t>(o.max_context, "
-                              "n + max_new + 64), solo_pin);")
-        i_clear = self.src.find("admit_give = strata::program::AdmitGive::Never;", i_fit)
-        i_err = self.src.find('strata::platform::protocol_printf("ERR no VRAM is left for this request\'s context (%lld tokens)\\n", '
-                              '(long long) (n + max_new));')
-        self.assertTrue(0 < i_set < i_fit < i_clear < i_err)
-        self.assertIn("admit_slot = -1;\n            admit_give = strata::program::AdmitGive::Never;", self.src)
-
-    def test_the_retry_asks_the_cache_again(self):
-        loop = self.src.split("while (vram_reclaim && !fit && vram_reclaim(k, -1) == 0) {")[1].split("if (!fit) return false;")[0]
-        self.assertIn("if (!fit && give_on && gv[k].lo > 0) {", loop)
-
-    def test_the_dead_copy_goes_before_the_cache_gives(self):
-        fit = self.src.split("solo_vram_fit = [&](int64_t cells, int64_t rope_cells) -> bool {")[1].split("return true;\n            };")[0]
-        i_only = fit.find("admit_give = strata::program::AdmitGive::Only;")
+    def test_the_solo_fit_and_its_refusal_are_gone(self):
+        """PLAN-p3-delete-solo-session (D-001, CTX-1): the solo request path's fit (solo_vram_fit) and its memory
+        ERR are gone; main_vram_fit backs only a GEN 1 measurement read, ending with the idle conversations' park."""
+        self.assertNotIn("solo_vram_fit", self.src)
+        self.assertNotIn("ERR no VRAM is left for this request's context", self.src)
+        fit = self.src.split("main_vram_fit = [&](int64_t cells, int64_t rope_cells) -> bool {")[1].split("return true;\n            };")[0]
         i_give = fit.find("give(k, std::max<int64_t>(strata::core::session_vram_need(u, cells, rope_cells) - fr, 16), 0);")
         i_loop = fit.find("while (vram_reclaim && !fit && vram_reclaim(k, -1) == 0) {")
-        self.assertTrue(0 < i_only < i_give < i_loop)
-        self.assertIn("if (ag == AdmitGive::Only) return -1;", self.hpp)   # (never another conversation early)
+        self.assertTrue(0 < i_give < i_loop)
+        self.assertIn("if (!fit && give_on && gv[k].lo > 0) {", fit)
 
     def test_the_cpu_test_is_built(self):
         self.assertIn("add_executable(vram_park_pick_test src/program/vram_park_pick_test.cpp)", self.cmake)

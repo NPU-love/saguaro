@@ -1360,10 +1360,6 @@ class StrataEngine:
         # Stale ids are harmless: the figure is read together with slot_held, so a slot that holds nothing claims
         # nothing however old its id is.  restart() runs __init__ again, so a new engine process claims nothing.
         self.slot_conv: list = [None] * self.batch
-        # ... and the main context's: the solo session's home (a request alone, or the batch-admit fallback's leg).
-        # The session keeps the conversation until another one takes the home (or the process ends), so the last
-        # request's conversation is what the main context holds now
-        self.main_conv = None
         # PLAN-p5-conv-identity item 5 (D-003): the engine places each request - BPLACE <slot> <mode> <tier>
         # [conv=<id>] answers its BGEN on the control lines, and _control's BPLACE branch books the request's
         # per-slot figures over what generate_batched stashed here before the send (_adm_live / _adm_conv).  The
@@ -3379,9 +3375,9 @@ class StrataEngine:
 
     def holds_conversation(self, conv_id) -> bool:
         """PLAN-context-panel-held: the engine still holds this conversation's K/V now.  A batch slot keeps it (its
-        slot_held, read together with the conversation id booked when the request's prompt went in), or - the solo
-        session and the batch-admit fallback's leg - the main context is its home.  False once the engine gave the
-        place back (BIDLE empties slot_held) or another conversation took the home.  The Monitor's Context panel
+        slot_held, read together with the conversation id booked when the request's prompt went in; every request
+        is a slot's, PLAN-p3-delete-solo-session).  False once the engine gave the place back (BIDLE empties
+        slot_held).  The Monitor's Context panel
         counts a held conversation's context in Used and fills its row's Cache column; a released one is the
         engine's not to claim."""
         if conv_id is None:
@@ -3389,7 +3385,7 @@ class StrataEngine:
         for b in range(min(len(self.slot_conv), len(self.slot_held))):
             if self.slot_conv[b] == conv_id and self.slot_held[b]:
                 return True
-        return self.main_conv == conv_id
+        return False
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None):
         """Yields token ids, and None as a heartbeat every 10 s while the engine is quiet (reading a long prompt):
@@ -3399,142 +3395,11 @@ class StrataEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         bias_api.validate_request(sampling or {}, self, None)
         self.drained = []        # tokens the engine sent after a STOP (its session holds them)
-        if getattr(self, "batch", 0):
-            yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
-            return
-        self.progress, self.progress_ms, self.reused = None, 0, 0
-        self.progress_new = self.progress_read_ms = self.read_done = None   # (per-request read stats, per request)
-        self.prefill_tok_s_mean = None
-        self.main_conv = (sampling or {}).get("_conv_id")   # PLAN-context-panel-held: the solo session holds this
-        #  conversation from here on, until another one takes the home (or the process ends)
-        # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
-        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
-        try:
-            self.proc.stdin.write(f"{head} {','.join(str(int(t)) for t in ids)}\n")
-            self.proc.stdin.flush()
-        except (OSError, ValueError):                    # the pipe is gone (or a stop closed it under this request,
-            #  PLAN-shutdown-inflight): the engine died (not the client)
-            raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
-        done = False
-        # #481: how long the engine may stay silent from here.  Until the first line: the request's first prompt
-        # chunk at the slowest prompt reading on top of silence_s; a PP line resets it to its own chunk's time.
-        silence = float(self.silence_s or 0)
-        allow = silence + min(len(ids), PP_CHUNK_MAX) / PP_FLOOR_TOK_S if silence > 0 else 0.0
-        heard, read_to = time.monotonic(), 0
-        beat = heard
-        stall_s = ENGINE_STALL_S or 0.0
-        stall_state: dict = {}
-        paused = False                     # P3 (ARCH 1.2): the engine paused this request's conversation (BPAUSE)
-        try:
-            while True:
-                wait = 10.0
-                if allow > 0:
-                    wait = min(wait, allow - (time.monotonic() - heard))
-                    if wait <= 0:
-                        done = True                       # no STOP and no drain: nothing is listening
-                        raise self._silent(f"the engine said nothing for {time.monotonic() - heard:.0f} s during "
-                                           "the request")
-                try:
-                    line = self.lines.get(timeout=min(wait, 0.5))
-                except queue.Empty:
-                    if cancel.is_set():
-                        return
-                    if stall_s > 0 and not paused:   # the frozen-engine check (#1317) waits for the BRESUME: a
-                        try:                         #  paused request never times out by itself (SCHED-11 - no
-                            self._stall_check(heard, stall_state, stall_s)
-                        except EngineSilent:
-                            done = True                   # as above: nothing is listening
-                            raise
-                    if allow > 0 and time.monotonic() - heard >= allow:
-                        continue                          # enforce the expired deadline before another heartbeat
-                    if self._client().heartbeat_due(beat):
-                        beat = time.monotonic()
-                        yield None                        # polling cancellation does not add HTTP heartbeats
-                    continue
-                if line is None:
-                    done = True
-                    raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
-                heard = time.monotonic()                  # any line is output: T, PP, RESUME, INFO ...
-                beat = heard
-                if stall_state:
-                    stall_state.clear()
-                if line.startswith("T "):
-                    allow = silence
-                    if cancel.is_set():
-                        return
-                    yield int(line[2:])
-                elif line.startswith("PP "):
-                    f = line.split()
-                    if len(f) >= 3 and f[1].isdigit() and f[2].isdigit():
-                        self.progress = (int(f[1]), int(f[2]))             # prompt progress, one per chunk: also a heartbeat (the
-                        self.progress_ms = float(f[3]) if len(f) >= 4 else 0.0
-                        self.prefill_tok_s_mean = float(f[4]) if len(f) >= 5 else None
-                        self._pp_new(f)
-                        rate, chunk = self.prefill_tok_s_mean or 0.0, int(f[1]) - read_to
-                        read_to = int(f[1])
-                        if silence > 0 and rate > 0 and chunk > 0:   # #481: the next chunk, as long as this one
-                            allow = max(silence, PP_SLACK * chunk / rate)
-                    if cancel.is_set():                   # lines reset the 10 s wait, so without this a long prompt
-                        return                            # would send no keep-alives at all)
-                    yield None
-                elif line.startswith("RESUME "):          # the reused tokens: the first chunk starts after them
-                    try:
-                        read_to = self.reused = int(line.split()[1])
-                    except (IndexError, ValueError):
-                        pass
-                elif line.startswith("RHB "):             # U5 read heartbeat (read_live): the read's per-second
-                    if cancel.is_set():                   #  progress: a keep-alive, and it stops a waiting client's
-                        return                            #  STOP from being missed for a whole second
-                    yield None
-                elif line.startswith(PAUSE_LINES):        # P3's interim pause/wait lines (ARCH 1.2): a heartbeat
-                    if line.startswith("BPAUSE "):        #  carrying the reason.  A paused request never times
-                        paused = True                     #  out by itself (SCHED-11: no server default deadline)
-                        allow = 0.0                       #  - the silence allowance (#481) waits for the BRESUME
-                    elif line.startswith("BRESUME "):     #  (a BWAIT line only proves the engine is alive and
-                        paused = False                    #   waiting: the allowance stands); BRESUME restores it
-                        allow = silence
-                    yield None
-                elif line.startswith("RDONE "):           # the read ended: this request's exact new tokens, its own
-                    self._rdone(line)                     #  read time (PLAN-qfn-per-request-read-stats)
-                elif line.startswith("DONE"):
-                    self._parse_done(line)
-                    done = True
-                    raise_bad_finish(self.last.get("finish"))   # #879 / no VRAM
-                    return
-                elif line.startswith("ERR"):
-                    done = True
-                    raise engine_refusal(line[4:].strip())
-        finally:
-            if not done:                                  # the consumer stopped early: stop the engine, drain to DONE
-                if self.can_stop:
-                    try:
-                        self.proc.stdin.write("STOP\n")
-                        self.proc.stdin.flush()
-                    except (OSError, ValueError):         # (a stop closed the pipe under this request: nothing to stop)
-                        pass
-                # #481: never an untimed wait here - it holds the request FIFO, and an engine that lost step never
-                # answers.  An engine that honours STOP gets the current allowance in all (a STOP during a prompt
-                # chunk is seen after it); an older one runs on to max_new, so each line only has to come in time.
-                heard = time.monotonic()
-                while True:
-                    left = allow - (time.monotonic() - heard) if allow > 0 else None
-                    try:
-                        if left is not None and left <= 0:
-                            raise queue.Empty
-                        line = self.lines.get(timeout=left)
-                    except queue.Empty:
-                        raise self._silent("the engine did not finish the request after it was stopped (STOP) "
-                                           f"within {allow:.0f} s") from None
-                    if line is None or line.startswith("ERR"):
-                        break
-                    if line.startswith("DONE"):
-                        self._parse_done(line)
-                        break
-                    if not self.can_stop:
-                        heard = time.monotonic()
-                    if line.startswith("T "):
-                        self.drained.append(int(line[2:]))
+        # PLAN-p3-delete-solo-session (LIFE-I2, SCHED-1): every request is a BGEN into a batch slot - parallel_args
+        # gives --batch 1 at least and the engine pins one slot under --serve; the main context's GEN is no request's
+        if not getattr(self, "batch", 0):
+            raise EngineDied("the engine runs no batch slot (INFO batch_slots=0); this request was not sent")
+        yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
 
     def _activity(self) -> tuple[float, int] | None:
         """#1317: (CPU seconds, I/O bytes) the engine process has used so far, or None when they cannot be read."""

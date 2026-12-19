@@ -287,5 +287,90 @@ int main() {
         self.assertEqual(run.stdout.splitlines(), [" slot_drafts=1", " slot_drafts=0"], run.stdout)
 
 
+class EveryRequestIsABgen(Case):
+    """PLAN-p3-delete-solo-session (LIFE-I2, SCHED-1, SCHED-2): every request runs in a batch slot.  The server asks
+    for one slot at least, the driver sends nothing but BGEN/BGENI for a request (its GEN path is gone), and the
+    engine refuses a BGEN its slots cannot take now instead of rewriting it to a main-context GEN 1."""
+
+    def test_an_engine_without_a_slot_is_sent_nothing(self):
+        """An engine that runs no slot (INFO batch_slots=0) gets no GEN: the request fails before anything is sent."""
+        eng = self.start(slots=0)
+        self.assertEqual(eng.batch, 0)
+        with self.assertRaises(QE.EngineDied):
+            list(eng.generate([1] + [7] * 9, 20, {}, threading.Event()))
+        self.assertEqual([ln for ln in self.sent() if "GEN" in ln], [])
+
+    def test_a_request_through_generate_is_a_bgen(self):
+        eng = self.start(slots=1)
+        out = [t for t in eng.generate([1] + [7] * 9, 30, {}, threading.Event()) if t is not None]
+        self.assertEqual(out, [5010 + i for i in range(30)])
+        self.idle()
+        self.assertEqual(self.sent(), ["BGEN 0 1"])
+        self.no_main_context()
+
+    def test_the_server_always_asks_for_a_slot(self):
+        """parallel absent, false, 0, 1 or unreadable: --batch 1; N: --batch N; an explicit --batch / --slots
+        stands; the repeatable mode passes none (the engine pins its one slot)."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            for cfg in ({}, {"parallel": None}, {"parallel": False}, {"parallel": 0}, {"parallel": 1},
+                        {"parallel": "two"}, {"parallel": True}):
+                with self.subTest(cfg=cfg):
+                    self.assertEqual(QE.parallel_args(cfg, []), ["--batch", "1"])
+            self.assertEqual(QE.parallel_args({"parallel": 4}, []), ["--batch", "4"])
+            self.assertEqual(QE.parallel_args({"parallel": 4}, ["--batch", "2"]), [])
+            self.assertEqual(QE.parallel_args({"parallel": 4}, ["--slots", "2"]), [])
+            self.assertEqual(QE.parallel_args({"repeatable": True, "parallel": 4}, []), [])
+
+    def test_the_driver_writes_no_gen_line(self):
+        src = (ROOT / "serve/qfn_engine.py").read_text(encoding="utf-8")
+        self.assertNotIn('f"GEN ', src)
+        self.assertNotIn('f"GENI ', src)
+        self.assertNotIn("main_conv", src)
+
+    def test_the_engine_refuses_what_its_slots_cannot_take(self):
+        """The engine half, host-compiled and run (CPU only): a BGEN/BGENI adm_decide did not take (BQ <slot> 0)
+        is answered ERR BGEN: (the driver waits for a slot, #1994) or the logit_bias refusal - never turned into a
+        GEN 1; other lines (a GEN 1 measurement line, BSTOP) go on."""
+        if engine_lines.compiler() is None:
+            self.skipTest("a host C++ compiler is needed")
+        src = (ROOT / "engines/qfn/src/program/generate.cpp").read_text(encoding="utf-8")
+        block = engine_lines.between(src, 'if (!adm_direct && (line.rfind("BGEN ", 0) == 0 || line.rfind("BGENI ", 0) == 0)) {',
+                                     "continue;\n            }")
+        self.assertNotIn('"GEN 1"', src)
+        fixture = r"""
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+namespace strata { namespace platform {
+void protocol_printf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); }
+} }
+struct AdmReq { bool main_only = false; };
+struct O { int batch = 2; };
+int main() {
+    const O o;
+    auto adm_parse = [](const std::string& l, AdmReq& r) { r.main_only = l.find("logit_bias=") != std::string::npos; return true; };
+    const char* lines[] = {"BGEN 0 5 1,2", "BGENI 1 5 /emb/f 1,2", "BGEN -1 5 logit_bias=7:1 1,2", "GEN 1 1,2", "BSTOP 0"};
+    for (const char* c : lines) {
+        std::string line = c;
+        const bool adm_direct = false;
+        do {
+BLOCK
+            std::printf("on: %s\n", line.c_str());
+        } while (false);
+    }
+    return 0;
+}
+""".replace("BLOCK", block)
+        run = engine_lines.run_fixture(fixture)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "ERR BGEN: no such free slot (--batch 2) or a bad max_new",
+            "ERR BGEN: no such free slot (--batch 2) or a bad max_new",
+            "ERR logit_bias: continuous batching is not supported",
+            "on: GEN 1 1,2",
+            "on: BSTOP 0",
+        ], run.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
