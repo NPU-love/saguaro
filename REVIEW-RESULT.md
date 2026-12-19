@@ -1,175 +1,186 @@
 VERDICT: MERGE-WITH-NITS
 
-# REVIEW-RESULT - nc-n0-1 third review (NemoChonk N0.1: reference + fixtures; after the real-weight goldens)
+# REVIEW-RESULT - nc-n0-2 (NemoChonk N0.2: GGUF loader + describe() + --describe JSON)
 
-Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` (9 commits, 21 files,
-+3203/-199) against PLAN-nc-n0-1.md, REPORT-nc-n0-1.md, FIX-REPORT.md and the refs the plan names
-(ref/PLAN-nemochonk.md, ref/DECISIONS-ken-nemochonk.md, ref/DECISIONS.md D-043). Chain: base
-`16db01c3af` (int-p3d) -> work `396c16040b` -> report `2a3216bac1` -> manager-side gguf.py reader fix
-`cd37ab45c0` -> review 1 `401b112c10` -> N1 CMake fix `bec076246d` -> FIX-REPORT `21f659fdae` ->
-review 2 `d3d4be4542` (FIX-FIRST on F1) -> real-weight parity work `4e1a8078cb` -> report update
-`321ac9aacb` (HEAD). Author Ken Sanislo on all nine; no attribution trailers over the range (git
-trailers empty); no upstream (no push); working tree clean at review time. This review re-verified
-the load-bearing claims first-hand at this HEAD; the parts unchanged since review 2 were spot-checked
-rather than re-audited line by line, and that is disclosed below.
+Read-only review of `git diff 16db01c3afc789de9333b71beee67760b140a1d2..HEAD` against
+PLAN-nc-n0-2.md, REPORT-nc-n0-2.md and the refs the plan names (ref/PLAN-nemochonk.md sections
+3/6/7, ref/DECISIONS-ken-nemochonk.md, ref/DECISIONS.md D-043). Scope note: the range carries the
+already-reviewed N0.1 work (reviewed MERGE-WITH-NITS at 02cc38626, merged at 9229089d2; that tree is
+unchanged here - `git diff 02cc38626..9229089d2` is empty), so the detailed audit below is of the N0.2
+delta `9229089d2..HEAD`: work `869c169ed` + report `1d3ec9faf`, six files, +1762/-0, all additions.
+Chain author Ken Sanislo throughout; no attribution trailers over the range; no upstream (no push);
+working tree clean at review time.
 
 ## Verdict
 
-MERGE-WITH-NITS. The one FIX-FIRST driver of review 2 - F1, the real-weight slice goldens - is
-resolved: the goldens were built and the results are documented (REPORT-nc-n0-1.md:39-117: the
-ggml-org MXFP4 file with Q8_0 dense, blocks 0-6, 512 and 3072 tokens, every seam within the plan's
-NC BAR of rel <= ~1.5e-2, unexplained pick flips 0 everywhere), and the plan's own binding NC BAR
-(PLAN-nc-n0-1.md:24-27, 12-18, "from nc-n0-1's real-weight goldens") now places those goldens
-explicitly OUT of git ("Goldens (not in git): /opt/llm/models/.../nano-b0-6-t{512,3072}-v2*.ncg")
-and defines the pass bar the report meets - so the "commit the goldens" demand of review 2 is
-superseded by the plan itself. The harness code in `4e1a8078cb` is exactly what the F1 narrative
-describes (the Q8_0 activation SIMD rounding, the ggml-cpu op order, the forced picks, the router
-check), the tiny fixtures regenerated with it reproduce byte-identically here, and every named test
-module passes at this HEAD, CPU-only. Two nits remain, both documentation-level: a code comment
-overstates what the NEON quantizer does (N1), and a stale report paragraph keeps the superseded
-publication label and the "Not run" status (N2). No correctness bug found; feature OFF unchanged by
-construction; no test weakened; D-043 and CFG-2 clean.
+MERGE-WITH-NITS. Every item the N0.2 row (ref/PLAN-nemochonk.md:313) and the plan's binding rules
+require is done and tested; no correctness bug found; feature OFF unchanged by construction (the
+delta is purely additive - serve/ include/ src/ engines/ are 0-line diffs, the generated
+serve/qfn_engine.py untouched, no generator run owed); no test weakened (the two test files are pure
+additions); D-043 and CFG-2 clean; no locks/threads/async, no stdout-interleaving surface. The two
+N0.2 test modules pass at this HEAD CPU-only (nemochonk_loader_test 1616 checks 0 failures,
+test_loader.py 12 OK), the N0.1 family tests still pass (nemochonk_fixtures, nemochonk_ref_test),
+test_fixtures.py is 17 OK + 2 skipped, and the full ctest is 110/110 on a clean run. The numbers the
+tests pin reproduce the plan's section 3/6 to the digit (95.19/90.19/3.30 B, 3.342 MB an expert,
+9x528=4752 K/V + 9x132=1188 indexer = 6.23 GB at 1M, 31.7 MB GDP, decode 9.32/5.39/5.22/5.05 GB,
+layout 55.6758 GiB). One nit (a stale CMake WARNING message) and three INFO notes below; nothing
+blocks the merge and no code change is required.
 
 ## Findings by severity
 
-**N1 (nit, code comments + report prose): the Q8_0 activation comments claim x86 AND NEON both use
-`id = 127/amax`; only x86 does.** Verified against the pinned llama.cpp 3ea58b12 checkout in
-scratch/ (clean, at 3ea58b123): x86 computes `d = maxScalar/127`, `id = 127/maxScalar`, rounds with
-`_MM_ROUND_NEAREST` (ties to even) - ggml/src/ggml-cpu/arch/x86/quants.c:331-343, exactly what
-tools/nemochonk/gguf.py:224-234 (`q8_0_act`, `np.rint` = ties-to-even, `dh == 0` zeroes the block)
-and models/nemochonk/ref/fixture.hpp:89-96 (`std::nearbyint`, default FE_TONEAREST) implement. But
-the NEON path computes `d = amax/127` then `id = 1.0f/d` - the reciprocal of the fp32-rounded scale
-(ggml/src/ggml-cpu/arch/arm/quants.c:65-66) - which can differ from `127/amax` by 1 ulp; the
-rounding mode does match (`vcvtnq_s32_f32`, :72). Affected prose: gguf.py:225, fixture.hpp:88,
-REPORT-nc-n0-1.md:47 ("the NEON one too"). No effect on the goldens - this box and mangonel are
-x86 (the report's runs are AVX+F16C x86) and the NC BAR's own wording (PLAN-nc-n0-1.md:27) pins the
-x86 rule - but on an ARM host the ref could disagree with llama.cpp by a 1-ulp id and flip q8_0
-ties (~1e-3 downstream, still inside the mx bar). Comment-only fix; worth doing before any N0 job
-runs on ARM.
+**N1 (nit, CMake message - one line, no functional effect): the python3-absent WARNING names two of
+the four tests it now gates.** models/nemochonk/CMakeLists.txt:35 still reads "nemochonk_fixtures and
+nemochonk_ref_test are NOT registered", but the `if(MAYA_PYTHON3)` block (CMakeLists.txt:12-36) now
+also registers nemochonk_loader_test (:26-29) and nemochonk_loader_py (:30-33), both of which vanish
+on a box without python3. The gating itself is correct (all four are inside the block; the full ctest
+registers and passes all four here); only the message text is stale. Comment/message-only fix for the
+coder's next touch.
 
-**N2 (nit, report): REPORT-nc-n0-1.md:32-37 is stale and contradicts the F1 section below it.**
-It still opens "Not run: real-weight slice goldens - no NemoChonk GGUF on the box" and instructs
-"put the ggml-org MXFP4+BF16 GGUF (59.90 GB) on NVMe; goldens.py slice --blocks 7 --mtp" - while
-REPORT:39-117 records that the run happened, on the ggml-org file whose dense is Q8_0 (REPORT:41,
-matching the plan's MANAGER NOTE, PLAN-nc-n0-1.md:19-22), and the slice actually committed is the
-7-block no-MTP one (REPORT:42, :107), so the `--mtp` flag in the old command line was not used
-either. The "MXFP4+BF16 (59.90 GB)" label is the very one review 2 flagged as load-bearing; the F1
-section resolves it de facto, but a reader going top-down - or a future job reusing the disclosed
-command line - gets the wrong file shape, the wrong size and the wrong status. Report-only: mark
-the paragraph superseded or drop it.
+**I1 (INFO, test methodology - pre-existing, unrelated to N0.2): the documented relative TMPDIR is
+fragile and aborted five base tests on the first full ctest run here.** With `TMPDIR=scratch/tmp`
+(the report's own invocation, REPORT:63), the first `ctest --test-dir scratch/build` aborted
+host_ram_test, lock_test, ds4_slots_test, exit_save_test and stdout_swap_test with
+`temp_directory_path: No such file or directory [scratch/tmp]` (scratch/review-ctest-full.log:13-14
+et al). Cause: ctest runs each test with cwd = the build dir, so the relative TMPDIR resolves to
+`scratch/build/scratch/tmp`, which must already exist - this is the same fresh-build-dir quirk the
+N0.1 FIX-REPORT and review documented, and it touches only base tests the additive N0.2 diff never
+nears. A clean re-run is 110/110 (scratch/review-ctest-full2.log), and an absolute-TMPDIR run is
+110/110 (scratch/review-ctest-abs.log); the five pass in isolation. No action for this job; future
+N0 runs should pass an absolute TMPDIR (or pre-create the dir) so the gate is reproducible.
 
-**INFO:**
+**I2 (INFO, expected behaviour worth a report line): describe() on a real file sizes each non-expert
+tensor at that tensor's own quant, so its dense bytes come out slightly larger than the uniform
+section 3/6 table the tests pin.** With `types` set (a real file; describe_main.cpp:73-74), describe()
+uses `quant_for(types->at(blk)).bytes(n)` per tensor - the F32 norms / conv1d / gate at 4 B, F16 at
+2 B (gguf_loader.hpp:645-650) - whereas the metadata-only path the nano_uniform test pins sizes every
+non-expert tensor at `dense.bytes_per_element()` (gguf_loader.hpp:652). For an MXFP4+Q8_0 file the
+F32/F16 leftovers add roughly 0.1-0.2 GB over the 4.46 GB uniform dense figure, so a real ggml-org
+file's decode_total / layout_gib will sit a few tenths of a percent above the table's 5.39 GB /
+51.24 GiB. This is correct (per-tensor is the accurate path) and the report's table is explicitly
+"the numbers the tests pin" (REPORT:78), i.e. the uniform estimate - but a reader could take the table
+as what a real file reproduces. One disclosure line in the report would close it; no code change.
 
-- **I1. The golden files themselves sit outside the worktree and could not be re-hashed here.** The
-  plan's NC BAR places them at /opt/llm/models/... ("not in git", PLAN-nc-n0-1.md:27) and this
-  review is barred from any path outside the worktree, so the eight files and their sha256s
-  (REPORT:105-117) are accepted on three legs: the plan's own binding citation of the exact file
-  names; the report's sha256 list + re-make commands; and the fact that the code in `4e1a8078cb`
-  (forced picks goldens.py:198-221, pick_flips :129-141, router_check :181-195, q8_0_act, the
-  ffn_moe_probs records) is precisely what the F1 narrative says produced the numbers - none of it
-  is reachable without those runs. A manager with box access can verify with one sha256sum.
-- **I2. Not re-run (not plan-named):** the full tools suite (REPORT:29-30, "3204: 4F + 2E, within
-  the base's known set") and check_env_ban. The two plan-named modules were re-run (below), plus
-  the byte-identical fixture regeneration, which is the check that subsumes the fixture risk.
-- **I3. tools/qwen4 exists in the base tree** (D-043's forbidden list names it): pre-existing on
-  int-p3d, zero commits touch it in this range, and the new code references nothing under it
-  (grep clean over tools/nemochonk + models/nemochonk). Provenance of everything new: llama.cpp
-  3ea58b12 (MIT; the scratch/ checkout is clean at the pinned commit) + this repo's own
-  maya/artifact/gguf_reader.hpp (pre-existing, 0-line diff) + our own numpy/C++ - D-043 compliant.
+**I3 (INFO, unexercised-on-real-file assumptions, disclosed by the report): the loader demands an
+exact tensor-set match and takes the expert type from the first expert tensor.** load() throws on any
+unexpected tensor and on any spec tensor it cannot find (gguf_loader.hpp:808-812), and the expert
+quant is the type of the first expert tensor with no check that the rest agree (gguf_loader.hpp:834-835,
+:897-911 strides both up and down by it). Both are right for uniform converter-produced publications
+(the tiny fixture exercises the full path tensor-for-tensor) and the report discloses that no real
+GGUF was loaded (REPORT:133-136) and defers the real-weight read to N1.7 / the card checks
+(REPORT:99-114). The first real-file load may surface a spec-match refusal; that is a N1.7 import
+concern, not an N0.2 defect.
 
-**Fixed / resolved since review 2:**
+**Note (the report is honest about the plan's own arithmetic).** Section 6 of ref/PLAN-nemochonk.md
+heads "MXFP4+BF16 = 55.84 GiB" but its listed components (44.63 + 1.59 + 6.31 + 1.50 + 1.50 + 0.15)
+sum to 55.68 GiB. The report flags this as a plan slip and pins the component sum (55.6758 GiB,
+experts 44.625; REPORT:128-131), which is what the geometry produces and what the test asserts
+(loader_test.cpp:283-284). Verified by hand against the plan's components - the report is correct.
 
-- **F1 (the FIX-FIRST driver) - RESOLVED.** The real-weight slice goldens exist per REPORT:39-117
-  and the plan's NC BAR; the numbers meet the NC BAR (512: worst logits 0.012, every MoE/DSA pick
-  seam 0 with near-tie flips 31/27/41 all explained, router 0; 3072: worst logits 0.012,
-  ffn_moe_probs-5 0.011, indexer_top_k-3 0 with 942 explained flips, unexplained 0 everywhere),
-  and the pass rule review 2 demanded ("compare on llama.cpp's picks, near-tie rule, never exact
-  set equality") is the rule the code now implements and the plan now mandates
-  (PLAN-nc-n0-1.md:24-27). See I1 for the one unverifiable leg.
-- **N1 of review 2 (CMake WARNING) - stands fixed**, models/nemochonk/CMakeLists.txt:19-20, the
-  else+WARNING mirroring the expert-parity pattern; both family tests registered and passing here.
-- **N2 of review 2 (params.json constants) - unchanged**, still out of N0.1's scope as accepted:
-  no params.json in the worktree, the plan's model facts pin 16/3 (ref/PLAN-nemochonk.md:194/:314),
-  and from_params rejects any other value (tools/nemochonk/geometry.py:77-78, re-read here).
+## What was verified
 
-## What was verified first-hand at this HEAD
+**Correctness of the loader (read line by line).** Geometry rebuild from the three per-block arrays
+(gguf_loader.hpp:265-288) mirrors tools/nemochonk/geometry.py's parse_pattern + gguf_metadata keys
+(ssm.group_count -> gdp_qk_heads, ssm.state_size -> gdp_qk_dim, ssm.time_step_rank -> gdp_v_heads,
+ssm.inner_size / time_step_rank -> gdp_v_dim, geometry.py:124-128); gdp_channels h*(d + r*(d+v))
+(:138-140) equals geometry.py:51 (both 16896 for nano, 1408 for tiny - tested). The two name maps
+(orig_table/orig_mtp/orig_global, :349-415) and specs() (:422-509) are a faithful mirror of
+tools/nemochonk/names.py:32-84, :90-169 (every kind, shape and the F32 rule match); orig_name /
+blk_from_orig (:511-560) invert correctly, including the MTP block (mtp_* + mtp_layers.0.* -> last
+block) and the sublayer->block rule. Quant sizes checked against the tree's own ggml block table
+(include/maya/artifact/gguf_reader.hpp:118-212) + the MXFP4 extension (:44-51, 32 elems / 17 bytes =
+ggml block_mxfp4): MXFP4 3342336 B, IQ3_S 2703360 B (256/110), IQ2_S 2015232 B (256/82), IQ2_M
+2162688 B (the 0.34375 B/weight estimate, the tree's own figure at include/maya/kernels/glmd_batch.hpp:95).
+The expert-index stride (expert.bytes(latent*expert_hidden), :886-887) is one matrix per expert and
+is half of describe()'s expert_bytes (which counts up+down, :626-627) - 3264 vs 6528 on tiny, both
+tested - and the per-expert contiguity it assumes holds because the GGUF stores dim 0 fastest
+(tools/nemochonk/gguf.py:41), putting the expert axis outermost; the dense byte-weighted vote
+(:836-843) lands on Q8_0 for an MXFP4+Q8_0 file because the dense matrices dominate the F16/F32
+leftovers by bytes. No integer overflow at nano scale (largest product ~8e8, sums ~5e10, int64).
+Errors are std::runtime_error naming the key / tensor / id.
 
-**Tests (CPU only, CUDA_VISIBLE_DEVICES=, one at a time, TMPDIR=scratch/tmp, logs under scratch/):**
+**Feature OFF unchanged by construction.** The N0.2 delta is six added files; the only pre-existing
+file touched is models/nemochonk/CMakeLists.txt (+15, purely additive - the N0.1 lines are untouched,
+verified by diff). serve/ include/ src/ engines/ are 0-line diffs over `9229089d2..HEAD`; the
+generated serve/qfn_engine.py is untouched over the whole range (no generator run owed); the 99 base
+ctest tests pass. No SAGUARO_* env knobs anywhere in the diff (CFG-2 grep clean; the MAYA_GLM_*
+knob at glmd_batch.hpp:90 is pre-existing and unreferenced by the new code).
 
-- tools/nemochonk/test_fixtures.py: 17/17 OK on system python3 and again on
-  /opt/llm/saguaro/.venv/bin/python - includes the new test_q8_0_activation_rounding_is_ggml_cpu
-  (ties-to-even 14.5/15.5, tiny-amax block zeroed) and test_slice_run_end_to_end (the real-slice
-  harness end-to-end on the tiny model, llama.cpp leg included).
-- ctest --test-dir scratch/build: 101/101 (99 base + nemochonk_fixtures + nemochonk_ref_test),
-  log scratch/ctest-review3.log; the nemochonk pair also run standalone (2/2); nemochonk_ref_test
-  forced to rebuild by touching its TU + header: clean, 0 warnings.
-- goldens.py make --out scratch/nc-make-review3 against the pinned scratch checkout: reproduced
-  tests/fixtures/nemochonk/manifest.json, tiny-f32.llama.ncg and tiny-mx.llama.ncg BYTE-IDENTICAL
-  (sha256), log scratch/make-review3.log; worst rel f32 6.63e-07, mx 4.14e-03 (logits_ub1, the
-  batch-shape floor), mx logits 1.93e-03, l_out-6 1.20e-03 - the report's synthetic-fixtures
-  figures (REPORT:87-89) to the digit.
+**Locks / threads / stdout.** The new C++ is single-threaded (header-only loader + a sequential CLI);
+no std::thread / async / mutex / lock_guard / dup2 / freopen in the delta. test_loader.py drives the
+CLI through subprocess.run(..., capture_output=True) (test_loader.py:25), so stdout and stderr are
+captured separately - no line-interleaving surface. The CLI writes JSON to stdout and errors to
+stderr in one process (describe_main.cpp:70-96).
 
-**Source-level checks against the pinned llama.cpp 3ea58b12 (scratch/llama.cpp-3ea58b12, clean):**
+**Generated file.** serve/qfn_engine.py: 0-line diff over the range; nothing in the delta is a
+generator source, so no generator run is owed.
 
-- x86 quantize_row_q8_0 = id 127/maxScalar + ties-to-even (arch/x86/quants.c:331-343) == q8_0_act
-  / round_q8_0 in both languages, including the fp16-scale-0 block zeroing; the C++ ties-to-even
-  CHECK values (14.5 -> 14, 15.5 -> 16, ref_fixture_test.cpp:164-166) are right.
-- F16 activations stay f32 on ggml-cpu's matmul path (ggml-cpu.cpp:471-474, :502) - consistent
-  with ref.py's round_act F16 -> identity (ref.py:62-63).
-- The report's "everything else byte-identical" fixture claim reconciles arithmetically: tiny MoE
-  has 16 experts (geometry.py TINY_PARAMS), so the four new ffn_moe_probs records are
-  4 x (40x16 f32 + header) = 10376 bytes = exactly the .ncg growth 1296776 -> 1307152.
-- nano() recount: 41 blocks (40 trunk + MTP), 32 GDP / 8+1 DSA / 28+1 MoE / 4 dense - the report's
-  figures (REPORT:16-17).
+**Tests exercise the change.** nemochonk_loader_test (1616 checks) drives both name maps end to end
+(tiny-mx.blk vs tiny-mx.orig byte-identical tensor-for-tensor, loader_test.cpp:143-175), the nano
+geometry at the section 3/6 numbers for all five published layouts (:244-297), the refusals (wrong
+architecture, unknown quant, tampered expert index, householder 4 / scale 8 / head_dim 48,
+metadata-only index, :299-326) and the expert index build/verify/round-trip/tamper (:114-134).
+test_loader.py (12) drives the nemochonk_describe CLI end to end - both maps through the CLI, the
+nano numbers for every layout, the params.json overlay (good/bad/missing), the refusals, and the
+expert index build+verify+tamper. Re-run here at this HEAD, CPU-only (CUDA_VISIBLE_DEVICES=,
+absolute TMPDIR), logs under scratch/: nemochonk_loader_test 1616/0 (scratch/review-loadertest.log),
+test_loader.py 12 OK (scratch/review-loaderpy.log), nemochonk_fixtures + nemochonk_ref_test pass
+(scratch/review-fixtures.log, review-reftest.log), test_fixtures.py 17 OK + 2 skipped
+(scratch/review-fixtures-py.log), full ctest 110/110 (scratch/review-ctest-abs.log); the loader TU
+force-rebuilt with 0 warnings (scratch/review-build-n02.log). The two skipped test_fixtures legs are
+the llama.cpp-checkout ones the report discloses (REPORT:74-75).
 
-**Diff hygiene:** feature OFF unchanged by construction - serve/ include/ src/ engines/ are 0-line
-diffs, the generated serve/qfn_engine.py untouched (no generator run owed); the only shared files
-are .gitignore (+1) and root CMakeLists.txt (+5: add_subdirectory + the MAYA_BUILD_TESTS gating,
-CMakeLists.txt:2906-2912); the 99 base ctest tests pass. New code has no locks, no threads, no
-async - subprocesses are sequential with capture_output (goldens.py:50-74), so no stdout
-interleaving surface. No SAGUARO_* env knobs (CFG-2 grep clean). No absolute paths outside the repo
-in code (the golden paths in the report are documentation); no secrets. Tests were not weakened:
-the two test files are pure additions over the range (0 deleted lines), and the pick-seam comparison
-change (exact set equality -> near-tie rule with a .flips count) is what the plan's NC BAR itself
-mandates (PLAN-nc-n0-1.md:25-26 names goldens.pick_flips); the tiny fixtures still show flips = 0,
-i.e. exact sets, in the manifest.
+**D-043 / licence.** Provenance is llama.cpp 3ea58b12 (MIT) tensor names + the repo's own
+include/maya/artifact/gguf_reader.hpp (0-line diff over the range). The forbidden Maya paths
+(src/nemochonk, tests/nemochonk, src/qwen4moe) are absent from the tree and unreferenced by the new
+code; tools/nemochonk/ is this repo's own directory (created in N0.1). No requantizing: the loader
+reads and sizes tensor bytes as offered (the plan's "mix" requantize is N1.7's setup job).
+
+**No paths outside the repo, no secrets.** No absolute path outside the repo in the new code (the
+GGUF and params.json paths come from argv); no api-key/secret/password/private-key patterns in the
+delta.
 
 ## Plan conformance
 
 | # | Item (source) | Status |
 |---|---|---|
-| 1 | Tiny-GGUF writer for both name maps (ref/PLAN-nemochonk.md:312 via PLAN-nc-n0-1.md:3) | done - tools/nemochonk/tiny.py + names.py, tests test_name_maps_hold_the_same_bytes / test_deterministic_bytes / test_check_passes green (396c16040b) |
-| 2 | Golden logits/intermediates from llama.cpp 3ea58b12 on the tiny model (same row) | done - tests/fixtures/nemochonk committed; fresh make reproduces byte-identically at this HEAD (396c16040b, regenerated 4e1a8078cb) |
-| 3 | Goldens on real-weight slices, layers 0-6 (GDP, dense, first DSA + MoE) (same row) | done - built and documented, REPORT:39-117; per the plan's NC BAR (PLAN-nc-n0-1.md:27) they live on the box, not in git; numbers meet the NC BAR (rel <= ~1.5e-2, unexplained flips 0); file legs per I1 |
-| 4 | Model facts equal plan sections 3-6 (PLAN-nc-n0-1.md:4) | done - test_nano_geometry_is_the_plans green; nano() recount 40+MTP / 32 GDP / 8 DSA / 28 MoE / 4 dense and 95.19/90.19/3.30 B reproduce (REPORT:16-17) |
-| 5 | Code under the family's library location, one CMake target (PLAN-nc-n0-1.md:14) | done - models/nemochonk/ + target nemochonk_ref (models/nemochonk/CMakeLists.txt:2) |
-| 6 | Tests in ctest (PLAN-nc-n0-1.md:14) | done - nemochonk_fixtures + nemochonk_ref_test, 101/101 here; the python3-absent WARNING else-branch stands (models/nemochonk/CMakeLists.txt:19-20) |
-| 7 | No SAGUARO_* env knobs (CFG-2, PLAN-nc-n0-1.md:15) | done - grep clean over the new code |
-| 8 | Minimal comments (PLAN-nc-n0-1.md:15) | done - comments are short and load-bearing (the one prose inaccuracy is N1) |
-| 9 | LICENCE D-043: MIT sources only, never read the Maya paths (PLAN-nc-n0-1.md:7-9, ref/DECISIONS.md:57) | done - provenance llama.cpp 3ea58b12 (MIT) + the repo's own gguf_reader (0-line diff); forbidden paths absent from the tree and this branch's history (I3) |
-| 10 | No Saguaro-made quants; published GGUFs as offered, no requantizing (PLAN-nc-n0-1.md:10-11) | done - slice copies tensor bytes as-is (goldens.py:333-361); ref decodes F32/F16/BF16/MXFP4/Q8_0; IQ2_M/IQ3_S decode is an N0.2/N0.7-line concern, disclosed (REPORT:36) |
-| 11 | N0 = CPU only, no GPU/card time; CUDA/HIP sources compile where added (PLAN-nc-n0-1.md:12-13) | done - this job adds no CUDA/HIP sources (nothing to compile); every test here ran CPU-only with CUDA_VISIBLE_DEVICES= |
-| 12 | REPORT: what was built, tests run with results, what the card checks later must prove (PLAN-nc-n0-1.md:16) | done - REPORT covers all three; the job has no card surface (N0), so the "card checks later" leg is the parity bars the report states (REPORT:26-27, :100-103) and the plan's NC BAR |
-| 13 | Commit named paths only, plain message, no attribution, no push (PLAN-nc-n0-1.md:17) | done - 9 commits, all named-path, trailers empty, no upstream |
-| 14 | MANAGER NOTE: Q8_0 dense is the primary real-weight path (PLAN-nc-n0-1.md:19-22) | done - the real-weight run used the ggml-org file with Q8_0 dense (REPORT:41); the harness decodes Q8_0 and BF16 dense alike |
-| 15 | NC BAR: seams on llama.cpp's picks via forward(force=...), rel <= ~1.5e-2, near-tie pick rule, q8_0_act SIMD rounding (PLAN-nc-n0-1.md:24-27) | done - force plumbing ref.py:328-333/:362/:369 + goldens.py:198-221, pick_flips :129-141, q8_0_act gguf.py:224-234 == the x86 SIMD rule verified against the pinned source; the report's numbers meet the bar |
+| 1 | Loader + describe() + --describe JSON (ref/PLAN-nemochonk.md:313) | done - gguf_loader.hpp load()/describe()/to_json() + the nemochonk_describe CLI (869c169ed) |
+| 2 | Both GGUF name maps (blk.* + the release's safetensors names), mixed refused (same row) | done - orig_table/orig_mtp/orig_global + blk_from_orig; mixed refused at load() (gguf_loader.hpp:795); tiny-mx.blk vs tiny-mx.orig byte-identical tensor-for-tensor (loader_test.cpp:143-175) |
+| 3 | MXFP4 / BF16 / Q8_0 / IQ3_S / IQ2_M (same row) | done - quant_for covers all five; IQ2_M is the plan's 2.75-bit estimate (glmd_batch.hpp:95); nano_uniform tests all five layouts (loader_test.cpp:281-297) |
+| 4 | Sidecar expert index (same row) | done - build_expert_index / to_text / from_text / verify; contiguity + bounds + tamper reject + round-trip tested (loader_test.cpp:114-134, test_loader.py:180-193) |
+| 5 | Numbers equal section 3/6, a test (same row; PLAN-nc-n0-2.md:3) | done - nano_uniform pins 95.19/90.19/3.30 B, 3.342 MB expert, 9x528=4752, 9x132=1188, 6.23 GB, 31.7 MB GDP, decode 9.32/5.39/5.22/5.05, layout 55.6758 GiB; all reconcile with ref/PLAN-nemochonk.md:121-169, :259 by hand |
+| 6 | LICENCE D-043: MIT sources only, never read the Maya paths (PLAN-nc-n0-2.md:7-9) | done - provenance llama.cpp 3ea58b12 (MIT) + the repo's own gguf_reader.hpp (0-line diff); src/nemochonk, tests/nemochonk, src/qwen4moe absent from the tree and unreferenced |
+| 7 | No Saguaro-made quants; published GGUFs as offered, no requantizing (PLAN-nc-n0-2.md:10-11) | done - the loader reads and sizes tensor bytes as-is; no requantize path in the delta |
+| 8 | N0 = CPU only, no runtime dependency, no GPU/card time (PLAN-nc-n0-2.md:12) | done - header-only, CPU-only; every test here ran CPU-only with CUDA_VISIBLE_DEVICES=; no card surface |
+| 9 | CUDA/HIP sources compile (PLAN-nc-n0-2.md:13) | n/a - the job adds no CUDA/HIP sources (all .hpp/.cpp/.py/.txt); the rule binds only if such sources are added |
+| 10 | Code under the family's library location, one CMake target (PLAN-nc-n0-2.md:14) | done - models/nemochonk/loader/ + target nemochonk_describe (models/nemochonk/CMakeLists.txt:9) |
+| 11 | Tests in ctest (PLAN-nc-n0-2.md:14) | done - nemochonk_loader_test + nemochonk_loader_py registered (CMakeLists.txt:26-33); full ctest 110/110 on a clean run |
+| 12 | No SAGUARO_* env knobs (CFG-2, PLAN-nc-n0-2.md:15) | done - grep clean over the delta (0 hits) |
+| 13 | Minimal comments (PLAN-nc-n0-2.md:15) | done - comments are short and load-bearing |
+| 14 | REPORT: what was built, tests run with results, what the card checks later must prove (PLAN-nc-n0-2.md:16) | done - REPORT-nc-n0-2.md covers all three (built :9-59, tests :61-92, card checks :94-114) |
+| 15 | Commit named paths only, plain message, no attribution, no push (PLAN-nc-n0-2.md:17) | done - 869c169ed (work) + 1d3ec9faf (report), named paths only, no trailers, no upstream |
+| 16 | MANAGER NOTE: Q8_0 dense is the primary real-weight path; the vote must land on Q8_0 (PLAN-nc-n0-2.md:19-22) | done - dense type detected by a byte-weighted vote over the non-expert tensors (the Q8_0 matrices dominate); test_mxfp4_q8 covers MXFP4+Q8_0 (decode 5.39, layout 51.24, loader_test.cpp:285-287); the real-file vote is a card-check item (no real file on the box), disclosed REPORT:106-108 |
+| 17 | NC BAR (PLAN-nc-n0-2.md:24-27) | n/a - the NC BAR is N0.1's parity-seam bar (ref.Model.forward(force=...), the goldens); a loader job adds no compute seam. The loader's own bar (name-map byte-identity + the section 3/6 number tests) is met (1616 checks + 12 CLI tests) |
+| 18 | N0.1 review's N2: read num_householder / squared_relu_tanh_clamp_scale from params.json, not hardcoded (401b112c10 N2) | done - read_params_json + the --params overlay + validate_geometry (rejects != 3 / != 16, gguf_loader.hpp:292-307); test_params_overlay valid/invalid/absent-key green (test_loader.py:139-154) |
 
 No item is open; nothing was passed over by the coder.
 
 Rules checked: none touched (plans/arch-next/SPEC-saguaro.md is absent from this worktree; the job
-adds no runtime/engine/spec surface; the plan's own CFG-2 rule was verified directly by grep).
+adds no runtime/engine/spec surface; the plan's own CFG-2 and D-043 rules were verified directly by
+grep and by the tree/history check above).
 
 ## GPU work owed to the manager
 
 None from this job: it is CPU-only by design (N0), no GPU tests exist to hand over, and nothing in
-this review ran a GPU binary, the engine, or nvidia-smi. The report's own box/CPU follow-ups stand
-(the community release-named GGUF header read before N0.2 relies on the orig map; N2's params.json
-reads in N0.2), plus the two nits above for the coder's next touch (N1's comment fix, N2's report
-cleanup). If the manager wants the golden files re-hashed, that is a one-command box action (I1).
+this review ran a GPU binary, the engine, or nvidia-smi. The report's own card-check list stands
+(REPORT:94-114: the expert-index offsets on a real publication, the MXFP4 block geometry vs the
+kernel decode, the detected layout landing on Q8_0 for the ggml-org shape, the two validated
+constants, the int8 K/V rule) - those arrive with the kernel jobs (N0.3-N0.10) and the N1 gates. The
+box/CPU follow-ups are N1's report-disclosed items (no real GGUF on the box; the real-weight read is
+N1.7) plus the two notes above for the coder's next touch (N1's CMake message, I2's report line).
 
 ## Process
 
-REVIEW-RESULT.md is the only file written and committed (named-path add, replacing review 2's copy
-per the house pattern); no code edited; relative paths only (the one /opt/llm path is the documented
-venv python); no cd, no git stash, no pkill -f/pgrep -f; no sub-agents; no questions asked; no
-Co-Authored-By / Claude-Session / Assisted-by lines. tools/review_lint.py: OK.
+REVIEW-RESULT.md is the only file written and committed (named-path add, replacing the N0.1 review's
+copy per the house pattern); no code edited; relative paths only (the one /opt/llm path is the
+documented venv python, not used here); no cd, no git stash, no pkill -f/pgrep -f; no sub-agents; no
+questions asked; no Co-Authored-By / Claude-Session / Assisted-by lines. tools/review_lint.py: OK.
