@@ -1366,27 +1366,32 @@ GdpChunkTier gdp_chunk_path() {
         dev = 0;
     }
     if (dev < 0 || dev >= 64) dev = 0;
+    static std::mutex mu;
     static GdpChunkTier cached[64] = {};
     static bool known[64] = {};
-    if (!known[dev]) {
-        GdpChunkTier t = GdpChunkTier::Fma;
-        cudaDeviceProp p{};
-        if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+    {   // the cache's flags are written once per device; the mutex makes two threads' first calls safe
+        std::lock_guard<std::mutex> lk(mu);
+        if (!known[dev]) {
+            GdpChunkTier t = GdpChunkTier::Fma;
+            cudaDeviceProp p{};
+            if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
 #if defined(NEMOCHONK_BACKEND_HIP)
-            t = gdp_chunk_path_of_hip(p.gcnArchName, MAYA_HAS_WMMA);
+                t = gdp_chunk_path_of_hip(p.gcnArchName, MAYA_HAS_WMMA);
 #else
-            int optin = 0;
-            if (cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess) {
-                cudaGetLastError();
-                optin = 0;
-            }
-            t = gdp_chunk_path_of_cuda(p.major * 10 + p.minor, optin);
+                int optin = 0;
+                if (cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev)
+                    != cudaSuccess) {
+                    cudaGetLastError();
+                    optin = 0;
+                }
+                t = gdp_chunk_path_of_cuda(p.major * 10 + p.minor, optin);
 #endif
-        } else {
-            cudaGetLastError();
+            } else {
+                cudaGetLastError();
+            }
+            cached[dev] = t;
+            known[dev] = true;
         }
-        cached[dev] = t;
-        known[dev] = true;
     }
     return cached[dev];
 }
