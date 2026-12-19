@@ -1368,7 +1368,7 @@ if(SAGUARO_ENABLE_CUDA OR SAGUARO_ENABLE_HIP)
   # (saguaro/conv/claims.hpp; the same crossing the table's runtime libraries make above) - runtime/mem/include
   # is directory-scoped at the top of this file (line 41)
   target_include_directories(strata PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/conv/include")
-  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec strata_turbo strata_sched ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_engine strata_prefill strata_spec strata_turbo strata_sched strata_model ${_strata_gpu_runtime_target})
   if(WIN32 AND SAGUARO_ENABLE_HIP)
     # 0.2.1.2: the ROCm math libraries live in <package>\rocm\bin, which is on PATH only when the launcher starts the engine; load them on first
     # use (main() adds that folder to the DLL search first) so `strata.exe --version` works from the package folder.  amdhip64_7.dll and the
@@ -2191,6 +2191,12 @@ target_include_directories(strata_sched PUBLIC include)
 if(DEFINED _strata_gpu_runtime_target)
   target_link_libraries(strata_sched PRIVATE ${_strata_gpu_runtime_target})
 endif()
+# P4 item 1's eleventh unit (PLAN-p4-unit-11; the map's M11's leaf, R24): the control vector's GGUF loader moved
+# out of generate.cpp's main() (a free host function - include/strata/model/control_vectors.hpp).  It needs no GPU
+# headers to compile (the host's GGUF file reads are its own); the one strata::kernels::cvec_upload call the moved
+# body carries resolves through the strata target's strata_kernels link, exactly as it did in generate.cpp.
+add_library(strata_model STATIC src/model/control_vectors.cpp)
+target_include_directories(strata_model PUBLIC include)
 if(SAGUARO_BUILD_TESTS)
   add_executable(arch_defaults_test src/core/arch_defaults_test.cpp src/core/arch_defaults.cpp)
   target_include_directories(arch_defaults_test PRIVATE include)
