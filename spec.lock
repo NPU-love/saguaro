@@ -36,7 +36,7 @@
 #                       the release notes); the probe's selection logic is tested by
 #                       runtime/mem/tests/binding_test.cpp (untagged: the measured clause is not
 #                       landed, so the rule stays pending)
-CTX-1: serve/test_batch_admit_fallback.py::BatchAdmitFallback.test_a_refusal_with_another_slot_decoding_waits_and_tries_a_slot_again
+CTX-1: serve/test_batch_admit_fallback.py::BatchAdmitFallback.test_a_refusal_with_another_slot_decoding_waits_and_tries_a_slot_again serve/test_delete_qe_refusals.py
 CTX-2: serve/test_room_wait_bound.py::TooLarge.test_a_prompt_that_cannot_fit_even_alone_is_refused_with_its_sizes serve/test_room_wait_bound.py::TooLarge.test_a_prompt_within_the_context_still_waits_and_is_answered
 CTX-3: runtime/tests/p3_scenarios_test.cpp tests/mem_planner_test.cpp engines/qfn/src/core/load_plan_test.cpp tools/test_setup_plan.py
 CTX-3a: pending: P2
