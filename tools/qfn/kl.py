@@ -29,7 +29,7 @@ SRC = str(ROOT / "engines" / "qfn")
 OPS_DOCS = ["docs/USING.md", "docs/SETUP.md", "docs/TUNING.md", "docs/TROUBLESHOOTING.md",
             "docs/MONITOR.md", "docs/SPEEDS.md", "docs/BENCHMARKS.md"]
 YAML_DOCS = [".github/workflows/tests.yml", ".github/workflows/macos.yml",
-             ".github/workflows/windows.yml", ".github/workflows/badges.yml"]
+             ".github/workflows/windows.yml"]
 NOTE_DOCS = ["DESIGN-qwen4-dflash2.md", "DESIGN-qwen4-dflash2-metal.md",
              "docs/design/burst-edit.md", "docs/design/kv-vram-elastic.md"]
 # determinism: what the windows compute must not depend on timing (PCIe share probes, adaptive expert moves, CPU share),
