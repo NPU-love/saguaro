@@ -1,0 +1,59 @@
+name: sm75-cuda-build
+
+# Manual first: prove that a hosted CUDA container can compile the engine without a GPU.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-sm75:
+    runs-on: ubuntu-latest
+    container:
+      image: nvidia/cuda:13.0.2-devel-ubuntu24.04
+    timeout-minutes: 90
+    steps:
+      # The CUDA image has the toolchain, but not the tools used by Actions and this build.
+      # Install them before the first JavaScript action is invoked.
+      - name: Install Actions and build prerequisites
+        shell: bash
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            bash ca-certificates git curl python3 python3-venv python3-pip \
+            cmake ninja-build g++ nodejs npm
+          rm -rf /var/lib/apt/lists/*
+
+      - uses: actions/checkout@v4
+
+      - name: Checkout the pinned llama.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 3cf03257f219afbe7334045ff7c6a06ac68c627d
+          path: third_party/llama.cpp
+
+      - name: Create the Python build environment
+        shell: bash
+        run: |
+          set -eux
+          python3 -m venv /tmp/saguaro-venv
+          /tmp/saguaro-venv/bin/python -m pip install --quiet \
+            numpy jinja2 regex pyyaml tqdm psutil 'jsonschema>=4.18,<5'
+
+      - name: Build saguaro-qfn for sm_75
+        shell: bash
+        run: |
+          /tmp/saguaro-venv/bin/python tools/build.py /tmp/saguaro-sm75-build \
+            --backend cuda --arch 75 --nvcc /usr/local/cuda/bin/nvcc \
+            --llama-dir "$GITHUB_WORKSPACE/third_party/llama.cpp"
+
+      # This is the same parse-before-device check used by the Windows CUDA workflow:
+      # loading the executable and its shared libraries must work without a GPU.
+      - name: Load the engine without a GPU
+        shell: bash
+        run: |
+          /tmp/saguaro-sm75-build/qfn/saguaro-qfn --help >/dev/null
