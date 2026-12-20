@@ -179,6 +179,9 @@ BAILINGMOE2_PATTERN = (
 )
 
 O200K = ("gpt-4o", "inkling", "inkling2")
+# Muse-Glimmer 1.5 / Llama-4's GGUF: tokenizer.ggml.pre = "llama4", GPT-4o's o200k Split with ordinary BPE
+# (llama.cpp maps LLAMA_VOCAB_PRE_TYPE_LLAMA4 to GPT4O; unlike Inkling's O200K it does NOT set ignore_merges).
+LLAMA4_PRE = ("llama4",)
 # Qwen4 (llama.cpp PR 33626): Qwen3.5's split, tiktoken-encoded - its tokenizer.json sets ignore_merges, so an exact
 # vocabulary hit is one token, as GLM's
 QWEN4_PRE = ("qwen4",)
@@ -217,15 +220,21 @@ class Tokenizer:
         self.pre = pre
         # Each supported scheme names a transcription of the vendored llama.cpp reference; an
         # unknown scheme is REFUSED rather than silently tokenized with the wrong splits.
-        if pre not in ("qwen35", "qwen4", "glm4", "glm5", "deepseek3", "minimax", "hy_v4", "bailingmoe2", "ernie5") + O200K:
+        if pre not in ("qwen35", "qwen4", "glm4", "glm5", "deepseek3", "minimax", "hy_v4", "bailingmoe2", "ernie5") + O200K + LLAMA4_PRE:
             raise ValueError("the %r pre-tokenizer is not transcribed; known: qwen35, qwen4, glm4, glm5, deepseek3, "
                              "minimax, hy_v4, ernie5, gpt-4o, inkling, inkling2" % pre)
         # glm4/glm5 set ignore_merges: an exact vocab hit emits the whole pre-token piece.  `gpt-4o` (Inkling 2's: its
         # tokenizer.json's one Split with GPT-4o's o200k regex - MINIMAX_PATTERN - and no normalizer, its BPE with
         # ignore_merges; also named "inkling": O200K) the same
-        self.ignore_merges = pre in ("glm4", "glm5") + O200K + QWEN4_PRE
+        self.ignore_merges = pre in ("glm4", "glm5") + O200K + QWEN4_PRE  # (llama4: False, as llama.cpp)
         self.token_types = token_types
-        self.special_ids = special_ids or {}
+        self.special_ids = dict(special_ids or {})
+        # GGUF keys carry the full name (tokenizer.ggml.eos_token_id); serving code also asks for the short
+        # names (eos, bos, eot, ...).  Add aliases without dropping the original keys.
+        for _k, _v in list(self.special_ids.items()):
+            if isinstance(_v, int) and _k.startswith("tokenizer.ggml.") and _k.endswith("_token_id"):
+                _short = _k[len("tokenizer.ggml."):-len("_token_id")]
+                self.special_ids.setdefault(_short, _v)
         self.ids = {t: i for i, t in enumerate(tokens)}
         if len(self.ids) != len(tokens):
             raise ValueError("vocabulary has duplicate tokens: %d entries, %d unique"
@@ -244,7 +253,7 @@ class Tokenizer:
             self.ranks[(parts[0], parts[1])] = i
         self._re = (_IsolatedSplits(PRE_ISOLATED[pre]) if pre in PRE_ISOLATED else
                     regex.compile(BAILINGMOE2_PATTERN) if pre == "bailingmoe2" else
-                    regex.compile(MINIMAX_PATTERN) if pre in ("minimax",) + O200K else
+                    regex.compile(MINIMAX_PATTERN) if pre in ("minimax",) + O200K + LLAMA4_PRE else
                     regex.compile(pre_pattern(pre)))
         self._nfc = pre == "minimax"
 
@@ -548,8 +557,8 @@ def extract(gguf_path, out_dir, chat_template=None) -> dict:
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
         "ignore_merges": tk.ignore_merges,
-        "pre_pattern": MINIMAX_PATTERN if tk.pre in ("minimax",) + O200K else pre_pattern(tk.pre),
-        "pre_pattern_source": ("GPT-4o's o200k Split, as the model's tokenizer.json gives it" if tk.pre in O200K else
+        "pre_pattern": MINIMAX_PATTERN if tk.pre in ("minimax",) + O200K + LLAMA4_PRE else pre_pattern(tk.pre),
+        "pre_pattern_source": ("GPT-4o's o200k Split, as the model's tokenizer.json gives it" if tk.pre in O200K + LLAMA4_PRE else
                                "llama.cpp PR 33626 src/llama-vocab.cpp (qwen4: LLAMA_VOCAB_PRE_TYPE_QWEN35 + "
                                "ignore_merges)" if tk.pre in QWEN4_PRE else
                                ".ref/llama.cpp src/llama-vocab.cpp L406 (LLAMA_VOCAB_PRE_TYPE_CHATGLM4; "
