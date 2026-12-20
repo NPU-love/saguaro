@@ -1,0 +1,22 @@
+{
+ "_": "Muse-Glimmer 1.5 30B DERISKED through serve/glimmer_engine.py, a line-protocol bridge to llama.cpp (-c 32768). Extract the tokenizer from the GGUF with tools/strata_tokenizer.py --gguf <gguf> --out models/Muse-Glimmer-1.5-30B-DERISKED --chat-template serve/glimmer_chat_template.jinja; the official glimmer_1_5 template is serve/glimmer_chat_template.jinja. Set cwd/tokenizer to absolute paths if the server is started outside the Saguaro folder.",
+ "exe": "serve/glimmer_engine.py",
+ "args": [
+  "--llama-url",
+  "http://127.0.0.1:8080",
+  "--context",
+  "32768",
+  "--tokenizer",
+  "models/Muse-Glimmer-1.5-30B-DERISKED/tokenizer"
+ ],
+ "cwd": ".",
+ "tokenizer": "models/Muse-Glimmer-1.5-30B-DERISKED/tokenizer",
+ "model_name": "Muse-Glimmer-1.5-30B-DERISKED",
+ "sampling": {
+  "temperature": 0.7,
+  "top_p": 0.95,
+  "top_k": 64
+ },
+ "host": "127.0.0.1",
+ "log": "logs/Muse-Glimmer-1.5-30B-DERISKED.log"
+}

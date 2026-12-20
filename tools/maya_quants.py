@@ -483,6 +483,8 @@ def family_of(cfg: dict) -> str:
         return "ling"
     if inst.get("family") == "minimax" or exe.startswith(("maya-mm3", "saguaro-mm3")):
         return "minimax"
+    if inst.get("family") == "glimmer" or exe.startswith(("glimmer_engine", "saguaro-glimmer")):
+        return "glimmer"
     if inst.get("family") in ("qfn", "qwen"):          # ("qwen": every config of the old path reads as QFN)
         return "qfn"
     args = cfg.get("args") or []

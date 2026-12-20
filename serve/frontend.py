@@ -16,11 +16,14 @@ and the formats change often; the engine boundary is token ids in, text deltas o
 """
 from __future__ import annotations
 
+import html
 import json
 import copy
+import math
 import os
 import re
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -46,6 +49,123 @@ class GenerationTag(jinja2.ext.Extension):
 
 # Qwen4's levels (its template: xhigh, high, low; off = thinking off) for the server's and a client's words
 QWEN4_EFFORT = {"low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh"}
+
+# Muse Glimmer 1.5 (Meta Superintelligence Labs): its template's reasoning strengths are low / medium / high / xhigh
+# (8 / 32 / 256 / 512; xhigh is the template's default).  The server's client levels map onto them: off is low (the
+# template has no thinking-off switch), max is xhigh.
+GLIMMER_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh",
+                  "maximum": "xhigh"}
+GLIMMER_BOS = "<|begin_of_text|>"
+GLIMMER_RECIPIENT = re.compile(r"(?<![A-Za-z0-9_])to=([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)")
+
+
+def _glimmer_namespace(value):
+    if isinstance(value, dict):
+        return value.get("name")
+    return value
+
+
+def glimmer_wire_name(name: str, namespace=None) -> str:
+    """The recipient/tool name on Glimmer's wire.  A plain function becomes ``name.name``; an already qualified
+    name stays as it is, and Saguaro's ``namespace::function`` form becomes ``namespace.function``."""
+    name = str(name)
+    namespace = _glimmer_namespace(namespace)
+    if namespace:
+        ns = str(namespace)
+        if name.startswith(ns + "::"):
+            return ns + "." + name[len(ns) + 2:]
+        if name.startswith(ns + "."):
+            return name
+        if "::" in name:
+            name = name.split("::", 1)[1]
+        return f"{ns}.{name}"
+    if "::" in name:
+        ns, leaf = name.split("::", 1)
+        return f"{ns}.{leaf}"
+    return name if "." in name else f"{name}.{name}"
+
+
+def _glimmer_member_name(name, namespace) -> str:
+    """A namespace object's member is rendered by Jinja as ``namespace.member``; do not prefix it twice."""
+    name, ns = str(name), str(namespace)
+    for separator in ("::", "."):
+        prefix = ns + separator
+        if name.startswith(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def glimmer_messages(messages: list[dict], tools: list[dict] | None):
+    """Muse Glimmer 1.5's template messages and tools.  Plain function tools use the serving adapter's
+    ``name.name`` wire name, while namespace objects keep their members bare for the template's own
+    ``namespace.member`` rendering.  Tool results are named from their call id, and arguments are mappings."""
+    call_names: dict[str, str] = {}
+    for m in messages or []:
+        for tc in m.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            if tc.get("id") and fn.get("name"):
+                call_names[str(tc["id"])] = glimmer_wire_name(str(fn["name"]),
+                                                               tc.get("namespace") or fn.get("namespace"))
+    out_msgs = []
+    for m in messages or []:
+        role = m.get("role")
+        content = m.get("content")
+        if isinstance(content, list):
+            content = _parts_of(content)
+        out = {"role": role, "content": "" if content is None else content}
+        for key in ("reasoning_content", "reasoning", "recipient", "end_turn"):
+            if m.get(key) is not None or (key == "reasoning" and m.get(key)):
+                out[key] = m[key]
+        if m.get("reasoning_content"):
+            out["reasoning_content"] = m["reasoning_content"]
+        if role == "tool":
+            tname = m.get("name")
+            if not tname and m.get("tool_call_id"):
+                tname = call_names.get(str(m["tool_call_id"]))
+            if tname:
+                out["name"] = glimmer_wire_name(str(tname), m.get("namespace"))
+            if m.get("tool_call_id"):
+                out["tool_call_id"] = m["tool_call_id"]
+        if m.get("tool_calls"):
+            calls = []
+            for tc in m["tool_calls"]:
+                fn = tc.get("function") or {}
+                name = fn.get("name") or ""
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args) if args.strip() else {}
+                    except ValueError:
+                        args = {}
+                call = {"function": {"name": glimmer_wire_name(str(name), tc.get("namespace") or fn.get("namespace")),
+                                    "arguments": args if isinstance(args, dict) else {}}}
+                if tc.get("id"):
+                    call["id"] = tc["id"]
+                calls.append(call)
+            out["tool_calls"] = calls
+        out_msgs.append(out)
+    out_tools = []
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        if t.get("type") == "namespace":
+            ns = copy.deepcopy(t)
+            namespace = ns.get("name")
+            for member in ns.get("tools") or []:
+                fn = member.get("function", member) if isinstance(member, dict) else {}
+                if isinstance(fn, dict) and fn.get("name"):
+                    fn["name"] = _glimmer_member_name(fn["name"], namespace)
+            out_tools.append(ns)
+            continue
+        if "function" in t:
+            fn = copy.deepcopy(t["function"])
+        else:
+            fn = copy.deepcopy(t)
+        namespace = t.get("namespace") or fn.get("namespace")
+        fn["name"] = glimmer_wire_name(str(fn.get("name") or ""), namespace)
+        fn.pop("namespace", None)
+        out_tools.append({"type": "function", "function": fn})
+    return out_msgs, out_tools or None
 
 
 class ChatTemplate:
@@ -103,6 +223,10 @@ class ChatTemplate:
         # (serve/ernie55_encoding.py); <ernie:think> reasoning, tool calls in <ernie:tool_call> invoke blocks
         # (OutputParser(ernie=True)); reasoning_effort low / medium / high, thinking off its closed think block
         self.ernie = "<|ernie:im_start|>" in self.source and "<ernie:global_setting>" in self.source
+        # Muse Glimmer 1.5 (serve/glimmer_chat_template.jinja, the official tokenizers/glimmer_1_5 template): the model
+        # writes recipient-framed messages (` to=self<|message|>` reasoning, ` to=user`/`to=commentary` content, tool
+        # calls as `to=<wire_name>` with ATEM invoke blocks); GlimmerRewriter turns that into what OutputParser reads.
+        self.glimmer = "<atem:function_calls>" in self.source and "Reasoning strength:" in self.source
 
     def _compact_think(self) -> bool:
         try:
@@ -128,7 +252,8 @@ class ChatTemplate:
         """Whether a rendered prompt ends in an open thinking block (Hy4-flash: its suffixed <think:..>)."""
         end = prompt.rstrip()
         return end.endswith("<think>") or (self.hy4 and end.endswith("<think%s>" % self.hy4_tag)) or \
-            (getattr(self, "ernie", False) and end.endswith(ERNIE_THINK))
+            (getattr(self, "ernie", False) and end.endswith(ERNIE_THINK)) or \
+            (getattr(self, "glimmer", False) and end.endswith("<|start|>assistant"))
 
     def hy4_call_open(self, name: str = "") -> str:
         """Hy4-flash: a tool call's opening as its template writes one - what a required call's prompt ends with."""
@@ -210,6 +335,25 @@ class ChatTemplate:
             schemas = [t if "function" in t else {"type": "function", "function": t} for t in tools or []] or None
             return render_chat(messages, schemas, add_generation_prompt=add_generation_prompt,
                                enable_thinking=not off, **extra).text
+        if self.glimmer:
+            # Muse Glimmer 1.5: the template always renders a reasoning strength (its default is xhigh); thinking off
+            # is the lowest strength (low).  It needs bos_token (its first line is {{ bos_token }}), strftime_now for
+            # Current date, OpenAI-form tools with wire names, and mapping arguments in tool calls.
+            strength = kwargs.get("reasoning_strength")
+            level = name or kwargs.get("reasoning_effort") or strength
+            if kwargs.get("enable_thinking") is False or level in ("none", "off", "minimal"):
+                effort = "low"
+            else:
+                effort = GLIMMER_EFFORT.get(str(level), "xhigh") if level not in (None, AUTO) else "xhigh"
+            kwargs = {k: v for k, v in kwargs.items()
+                      if k not in ("enable_thinking", "effort_name", "reasoning_effort", "reasoning_strength",
+                                   "thinking_mode")}
+            kwargs["reasoning_effort"] = effort
+            kwargs.setdefault("bos_token", GLIMMER_BOS)
+            kwargs.setdefault("strftime_now", lambda fmt: time.strftime(fmt))
+            msgs, tls = glimmer_messages(messages, tools)
+            return self.template.render(messages=msgs, tools=tls, add_generation_prompt=add_generation_prompt,
+                                        **kwargs)
         if self.minimax:
             # MiniMax's card: "set reasoning_effort in the chat template: low, medium, high, xhigh or max" - its
             # template has one thinking mode, adaptive (the model decides whether to think), and writes the effort
@@ -342,6 +486,21 @@ def effort_kwargs(value) -> dict:
         return {"enable_thinking": False, "effort_name": "minimal"} if key == "minimal" else {"enable_thinking": False}
     name = effort_name(value)
     return {"reasoning_effort": level} if name == level else {"reasoning_effort": level, "effort_name": name}
+
+
+def _glimmer_effort_kwargs(primary, *controls) -> dict:
+    """Normalize Glimmer's effort aliases without letting one control silently override another.
+
+    Muse accepts ``reasoning_effort`` and the older ``reasoning_strength`` spelling; Saguaro also receives its
+    reasoning object.  Equal aliases are fine, conflicting ones are a client error rather than a last-write-wins
+    prompt change.
+    """
+    values = [value for value in (primary, *controls) if value is not None]
+    if not values:
+        return {}
+    if any(value != values[0] for value in values[1:]):
+        raise ValueError("Conflicting reasoning effort controls")
+    return effort_kwargs(values[0])
 
 
 def deepseek_effort_kwargs(value) -> dict:
@@ -637,9 +796,10 @@ def check_messages(req: dict, key: str = "messages") -> None:
 
 
 def openai_to_messages(req: dict, deepseek: bool = False,
-                       inkling: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
-    """OpenAI Chat Completions -> (template messages, template tools, template kwargs).  inkling (ChatTemplate.inkling):
-    the tool call ids and a tool message's name do (its template names a tool result by them)."""
+                       inkling: bool = False, glimmer: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
+    """OpenAI Chat Completions -> (template messages, template tools, template kwargs).  inkling (ChatTemplate.inkling)
+    and glimmer (ChatTemplate.glimmer): the tool call ids and a tool message's name do (their templates name a tool
+    result by them)."""
     check_messages(req)
     if deepseek:
         from serve.ds41_encoding import _tool_name_for_encoding, tools_from_openai_format
@@ -702,9 +862,9 @@ def openai_to_messages(req: dict, deepseek: bool = False,
         out = {"role": role, "content": _parts_of(m.get("content")) if role in ("user", "tool", "assistant") else _text_of(m.get("content"))}
         if m.get("reasoning_content"):
             out["reasoning_content"] = m["reasoning_content"]
-        if inkling and role == "tool" and m.get("tool_call_id"):   # (Inkling 2 names a result by it)
+        if (inkling or glimmer) and role == "tool" and m.get("tool_call_id"):   # (Inkling 2 / Glimmer name a result by it)
             out["tool_call_id"] = m["tool_call_id"]
-        if inkling and role == "tool" and m.get("name"):   # Inkling 2 writes the tool's name in a result's header
+        if (inkling or glimmer) and role == "tool" and m.get("name"):   # (their templates write the tool's name in a result's header)
             out["name"] = m["name"]
         if m.get("tool_calls"):
             calls = []
@@ -714,38 +874,64 @@ def openai_to_messages(req: dict, deepseek: bool = False,
                 if isinstance(args, str):               # the template requires a mapping, not a JSON string
                     args = json.loads(args) if args.strip() else {}
                 calls.append({"function": {"name": fn.get("name"), "arguments": args or {}}})
-                if inkling and c.get("id"):
+                if (inkling or glimmer) and c.get("id"):
                     calls[-1]["id"] = c["id"]
+                if glimmer and c.get("namespace") is not None:
+                    calls[-1]["namespace"] = c["namespace"]
+                elif glimmer and fn.get("namespace") is not None:
+                    calls[-1]["namespace"] = fn["namespace"]
             out["tool_calls"] = calls
         if role == "assistant" and not out["content"] and not out.get("tool_calls") and not out.get("reasoning_content"):
             continue   # an empty turn is not rendered: a history of them teaches the model to answer with nothing
         messages.append(out)
-    tools = stable_tool_order([t.get("function", t) if isinstance(t, dict) and t.get("type") == "function" else t
-                               for t in req.get("tools") or []] or None)
+    if glimmer:
+        raw_tools = []
+        for t in req.get("tools") or []:
+            if isinstance(t, dict) and t.get("type") == "function":
+                fn = t.get("function", t)
+                if t.get("namespace") is not None:
+                    fn = {**fn, "namespace": t["namespace"]}
+                raw_tools.append(fn)
+            else:
+                raw_tools.append(t)
+        tools = stable_tool_order(raw_tools or None)
+    else:
+        tools = stable_tool_order([t.get("function", t) if isinstance(t, dict) and t.get("type") == "function" else t
+                                   for t in req.get("tools") or []] or None)
     tc = req.get("tool_choice")
     if tc == "none":   # the tools stay declared to the client, but none is offered to the model
         tools = None
     kwargs = {}
     # OpenAI Chat Completions: "reasoning_effort"; Responses style: "reasoning": {"effort": ...}
     reasoning = req.get("reasoning") if isinstance(req.get("reasoning"), dict) else {}
-    kwargs.update(effort_kwargs(req.get("reasoning_effort") or reasoning.get("effort")))
+    chat_kwargs = req.get("chat_template_kwargs") or {}
+    if glimmer:
+        kwargs.update(_glimmer_effort_kwargs(req.get("reasoning_effort"), reasoning.get("effort"),
+                                             chat_kwargs.get("reasoning_effort"), chat_kwargs.get("reasoning_strength")))
+    else:
+        kwargs.update(effort_kwargs(req.get("reasoning_effort") or reasoning.get("effort")))
     # the vLLM / llama.cpp convention: {"chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "low"}}
-    for k, v in (req.get("chat_template_kwargs") or {}).items():
+    for k, v in chat_kwargs.items():
         if k == "enable_thinking" and not v:
             kwargs = {"enable_thinking": False}
-        elif k == "reasoning_effort" and "enable_thinking" not in kwargs:
+        elif k == "reasoning_effort" and "enable_thinking" not in kwargs and not glimmer:
             kwargs.update(effort_kwargs(v))
     # "required" / a named function: the answer starts with the call (Service.prepare; from Strata #790)
     if tools and tc == "required":
         kwargs["_force_tool"] = ""
     elif tools and isinstance(tc, dict) and tc.get("type") == "function" and (tc.get("function") or {}).get("name"):
-        kwargs["_force_tool"] = tc["function"]["name"]
-    return _late_system_to_user(_json_format_note(req, messages)), tools, kwargs
+        name = tc["function"]["name"]
+        if glimmer and tc.get("namespace") is not None and "::" not in str(name):
+            name = f"{tc['namespace']}::{name}"
+        kwargs["_force_tool"] = name
+    messages = _json_format_note(req, messages)
+    return (messages if glimmer else _late_system_to_user(messages)), tools, kwargs
 
 
 def anthropic_to_messages(req: dict, deepseek: bool = False,
-                          inkling: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
-    """Anthropic Messages -> (template messages, template tools, template kwargs).  inkling: as openai_to_messages."""
+                          inkling: bool = False, glimmer: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
+    """Anthropic Messages -> (template messages, template tools, template kwargs).  inkling / glimmer: as
+    openai_to_messages."""
     check_messages(req)
     messages = []
     system = req.get("system")
@@ -777,12 +963,12 @@ def anthropic_to_messages(req: dict, deepseek: bool = False,
                 call = {"function": {"name": block.get("name"), "arguments": block.get("input") or {}}}
                 if deepseek:
                     call.update(id=block.get("id", ""), type="function")
-                elif inkling and block.get("id"):
+                elif (inkling or glimmer) and block.get("id"):
                     call["id"] = block["id"]
                 calls.append(call)
             elif kind == "tool_result":
                 messages.append({"role": "tool", "content": _parts_of(block.get("content"))})
-                if inkling and block.get("tool_use_id"):
+                if (inkling or glimmer) and block.get("tool_use_id"):
                     messages[-1]["tool_call_id"] = block["tool_use_id"]
         if text or calls or reasoning:
             out = {"role": m["role"], "content": ("\n\n" if deepseek else "").join(text)}
@@ -801,8 +987,12 @@ def anthropic_to_messages(req: dict, deepseek: bool = False,
     # "output_config": {"effort": "low" | "medium" | "high"}
     thinking = req.get("thinking")
     effort = (req.get("output_config") or {}).get("effort") if isinstance(req.get("output_config"), dict) else None
+    chat_kwargs = req.get("chat_template_kwargs") or {}
     if isinstance(thinking, dict) and thinking.get("type") == "disabled":
         kwargs["enable_thinking"] = False
+    elif glimmer:
+        kwargs.update(_glimmer_effort_kwargs(effort, chat_kwargs.get("reasoning_effort"),
+                                             chat_kwargs.get("reasoning_strength")))
     elif effort or (deepseek and effort is not None and effort != ""):
         kwargs.update(deepseek_effort_kwargs(effort) if deepseek else effort_kwargs(effort))
     elif isinstance(thinking, dict) and thinking.get("budget_tokens"):
@@ -812,7 +1002,7 @@ def anthropic_to_messages(req: dict, deepseek: bool = False,
         kwargs["_force_tool"] = ""
     elif tools and tc.get("type") == "tool" and tc.get("name"):
         kwargs["_force_tool"] = tc["name"]
-    return messages if deepseek else _late_system_to_user(messages), tools, kwargs
+    return messages if (deepseek or glimmer) else _late_system_to_user(messages), tools, kwargs
 
 
 # ------------------------------------------------------------------------------------------------ output parser
@@ -1855,6 +2045,378 @@ class ErnieRewriter:
         return out
 
 
+class GlimmerRewriter:
+    """Muse Glimmer 1.5's output rewritten, as it streams, into what OutputParser reads (GLM's tool-call form with
+    JSON values).  The model frames each message as `to=<recipient><|message|>body<|eom|>` (a leading space and no
+    `<|start|>` at the start of a generation): `to=self` is reasoning, `to=user` / `to=commentary` is answer text,
+    and any other recipient is a tool call whose body is an ATEM `<atem:function_calls><atem:invoke ...>` block.
+    Invocations become `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>...</tool_call>` with V JSON-encoded:
+    the parameter's schema picks string vs JSON (the official atem parser's coercion).  A tag split across deltas is
+    held until it is whole."""
+
+    CONTROLS = ("<|start|>", "<|message|>", "<|channel|>", "<|constrain|>", "<|end|>", "<|eom|>", "<|eot|>",
+                "<|end_of_text|>")
+    ENDS = ("<|eot|>", "<|end_of_text|>")
+    ATEM_INVOKE = re.compile(r'<atem:invoke\s+name="([^"]*)"\s*>(.*?)</atem:invoke>', re.S)
+    ATEM_PARAM = re.compile(r'<atem:parameter\s+name="([^"]*)"\s*>(.*?)</atem:parameter>', re.S)
+    NUM_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+
+    def __init__(self, tools: list[dict] | None = None, thinking: bool = True):
+        self.wire = {}
+        self.schemas = {}
+
+        def register(canonical, wire, f):
+            params = f.get("parameters") or {}
+            defs = ({**(params.get("definitions") or {}), **(params.get("$defs") or {})}
+                    if isinstance(params, dict) else {})
+            self.wire[wire] = canonical
+            self.wire[canonical] = canonical
+            self.schemas[canonical] = (params, defs)
+
+        for t in tools or []:
+            if not isinstance(t, dict):
+                continue
+            if t.get("type") == "namespace":
+                namespace = t.get("name")
+                for member in t.get("tools") or []:
+                    f = member.get("function", member) if isinstance(member, dict) else {}
+                    name = f.get("name") if isinstance(f, dict) else None
+                    if not name or not namespace:
+                        continue
+                    leaf = _glimmer_member_name(name, namespace)
+                    canonical = f"{namespace}::{leaf}"
+                    register(canonical, f"{namespace}.{leaf}", f)
+                continue
+            f = t.get("function", t)
+            name = f.get("name") if isinstance(f, dict) else None
+            if not name:
+                continue
+            namespace = _glimmer_namespace(t.get("namespace") or f.get("namespace"))
+            if namespace:
+                leaf = _glimmer_member_name(name, namespace)
+                canonical = f"{namespace}::{leaf}"
+            else:
+                canonical = name
+            register(canonical, glimmer_wire_name(name, namespace), f)
+        self.buf = ""
+        self.mode = "boundary"      # boundary (before a header) | body | tool | done
+        self.channel = None         # reasoning | content | tool
+        self.tool_name = ""
+        self.tool_body = ""
+        self.in_block = False
+        self.space = ""
+        self.seen = set()
+        self.in_reasoning = bool(thinking)
+        self.done = False
+
+    def _ref(self, schema, defs, depth=0):
+        while isinstance(schema, dict) and isinstance(schema.get("$ref"), str) and depth < 16:
+            key = schema["$ref"].rsplit("/", 1)[-1]
+            if key not in defs:
+                break
+            schema = defs[key]
+            depth += 1
+        return schema
+
+    def _declares(self, schema, typ, defs, depth=0):
+        if depth > 16:
+            return False
+        schema = self._ref(schema, defs, depth)
+        if not isinstance(schema, dict):
+            return False
+        t = schema.get("type")
+        if t == typ or (isinstance(t, list) and typ in t):
+            return True
+        for key in ("anyOf", "oneOf", "allOf"):
+            for sub in schema.get(key) or []:
+                if self._declares(sub, typ, defs, depth + 1):
+                    return True
+        return False
+
+    def _prop_schema(self, tool, key):
+        entry = self.schemas.get(tool)
+        if not entry:
+            return {}, {}
+        params, defs = entry
+        params = self._ref(params, defs)
+        props = params.get("properties") if isinstance(params, dict) else {}
+        if isinstance(props, dict) and key in props:
+            return self._ref(props[key], defs), defs
+        ap = params.get("additionalProperties") if isinstance(params, dict) else None
+        if isinstance(ap, dict):
+            return self._ref(ap, defs), defs
+        return {}, defs
+
+    def _coerce(self, schema, defs, raw):
+        stripped = raw.strip()
+        if stripped == "null" and self._declares(schema, "null", defs):
+            return None
+        if self._declares(schema, "string", defs):
+            return raw
+        if self._declares(schema, "boolean", defs) and stripped.lower() in ("true", "false"):
+            return stripped.lower() == "true"
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            numeric = self._declares(schema, "integer", defs) or self._declares(schema, "number", defs)
+            if not numeric or not self.NUM_RE.fullmatch(stripped):
+                return raw
+            try:
+                parsed = float(stripped) if any(c in stripped for c in ".eE") else int(stripped)
+            except ValueError:
+                return raw
+        if isinstance(parsed, str):
+            return raw
+        if isinstance(parsed, float) and not math.isfinite(parsed):
+            return raw
+        return parsed
+
+    def _value(self, tool, key, raw):
+        schema, defs = self._prop_schema(tool, key)
+        return json.dumps(self._coerce(schema, defs, raw), ensure_ascii=False)
+
+    def _calls(self, body):
+        if not body:
+            return ""
+        out = []
+        for m in self.ATEM_INVOKE.finditer(body):
+            wire = html.unescape(m.group(1)).strip()
+            name = self.wire.get(wire, wire)
+            args = []
+            for key, raw in self.ATEM_PARAM.findall(m.group(2)):
+                key = html.unescape(key).strip()
+                args.append("<arg_key>%s</arg_key><arg_value>%s</arg_value>" % (key, self._value(name, key, raw)))
+            out.append("<tool_call>%s%s</tool_call>" % (name, "".join(args)))
+        return "".join(out)
+
+    def _begin_channel(self, field, recipient, out):
+        self._end_block(out)
+        self.channel = field
+        if field == "reasoning":
+            if not self.in_reasoning:
+                out.append(THINK_AGAIN)
+                self.in_reasoning = True
+        else:
+            if self.in_reasoning:
+                out.append(THINK_END)
+                self.in_reasoning = False
+        self.in_block = False
+        self.space = ""
+        if field == "tool":
+            self.tool_name = recipient
+            self.tool_body = ""
+
+    def _end_block(self, out):
+        if self.channel == "tool":
+            body, self.tool_body = self.tool_body, ""
+            calls = self._calls(body)
+            if calls:
+                out.append(calls)
+            elif body.strip():
+                out.append(body)
+        elif self.channel == "reasoning":
+            if self.in_block and self.space:
+                out.append(self.space)
+        self.space = ""
+        self.in_block = False
+        self.channel = None
+
+    def _body_text(self, text, out):
+        if not text or self.channel not in ("reasoning", "content"):
+            return
+        text = self.space + text
+        stable = text.rstrip()
+        self.space = text[len(stable):]
+        if not stable:
+            return
+        if not self.in_block:
+            if self.channel == "content":
+                stable = stable.lstrip()
+                if not stable:
+                    return
+            if self.channel in self.seen:
+                stable = ("\n" if self.channel == "reasoning" else "\n\n") + stable
+            self.seen.add(self.channel)
+            self.in_block = True
+        out.append(stable)
+
+    def _boundary_text(self, text, out):
+        """Visible text that arrived before framing (or a malformed header) is content, not disposable header text."""
+        text = text.replace("<|start|>assistant", "")
+        for control in self.CONTROLS:
+            text = text.replace(control, "")
+        if not text.strip():
+            return
+        self._begin_channel("content", "user", out)
+        self._body_text(text, out)
+        self._end_block(out)
+
+    def _step_boundary(self, out):
+        j = self.buf.find("<|message|>")
+        controls = [(self.buf.find(marker), marker) for marker in (*self.ENDS, "<|eom|>")]
+        controls = [(i, marker) for i, marker in controls if i >= 0]
+        first = min(controls, key=lambda item: item[0]) if controls else None
+        if first is not None and (j < 0 or first[0] < j):
+            i, marker = first
+            if i:
+                self._boundary_text(self.buf[:i], out)
+            self.buf = self.buf[i + len(marker):]
+            if marker in self.ENDS:
+                self._end_block(out)
+                self.buf = ""
+                self.mode, self.done = "done", True
+                return False
+            self.mode = "boundary"
+            return bool(self.buf)
+        if j >= 0:
+            header = self.buf[:j]
+            m = GLIMMER_RECIPIENT.search(header)
+            if m is None:
+                # `<|message|>` without a recipient is a control, not a reason to throw away the preceding text.
+                self._boundary_text(header, out)
+                self.buf = self.buf[j + len("<|message|>"):]
+                self.mode = "boundary"
+                return bool(self.buf)
+            # Keep any visible text before the actual recipient header; the optional assistant marker is framing.
+            prefix = header[:m.start()].replace("<|start|>assistant", "")
+            self._boundary_text(prefix, out)
+            self.buf = self.buf[j + len("<|message|>"):]
+            recipient = m.group(1)
+            if recipient == "self":
+                field = "reasoning"
+            elif recipient in ("user", "commentary"):
+                field = "content"
+            else:
+                field = "tool"
+            self._begin_channel(field, recipient, out)
+            self.mode = "tool" if field == "tool" else "body"
+            return True
+        return False
+
+    def _find_control_tool(self):
+        buf, pos, n = self.buf, 0, len(self.buf)
+        while pos < n:
+            p = buf.find("<atem:parameter", pos)
+            c_i, c_m = None, None
+            for m in self.CONTROLS:
+                j = buf.find(m, pos)
+                if j >= 0 and (c_i is None or j < c_i):
+                    c_i, c_m = j, m
+            if p >= 0 and (c_i is None or p < c_i):
+                close = buf.find("</atem:parameter>", p)
+                if close < 0:
+                    return -1, None
+                pos = close + len("</atem:parameter>")
+                continue
+            return (c_i, c_m) if c_i is not None else (-1, None)
+        return -1, None
+
+    def _step_tool(self, out):
+        i, m = self._find_control_tool()
+        if i < 0:
+            return False
+        self.tool_body += self.buf[:i]
+        self.buf = self.buf[i + len(m):]
+        if m == "<|eom|>":
+            self._end_block(out)
+            self.mode = "boundary"
+        elif m in self.ENDS:
+            self._end_block(out)
+            self.buf = ""
+            self.mode, self.done = "done", True
+            return False
+        elif m == "<|start|>":
+            self._end_block(out)
+            self.mode = "boundary"
+        return True
+
+    def _step_body(self, out):
+        hits = []
+        for m in self.CONTROLS:
+            j = self.buf.find(m)
+            if j >= 0:
+                hits.append((j, m))
+        if hits:
+            i, m = min(hits, key=lambda x: x[0])
+            self._body_text(self.buf[:i], out)
+            self.buf = self.buf[i + len(m):]
+            if m == "<|eom|>":
+                self._end_block(out)
+                self.mode = "boundary"
+            elif m in self.ENDS:
+                self._end_block(out)
+                self.buf = ""
+                self.mode, self.done = "done", True
+                return False
+            elif m == "<|start|>":
+                self._end_block(out)
+                self.mode = "boundary"
+            return True
+        keep = 0
+        for m in self.CONTROLS:
+            for n in range(1, len(m)):
+                if self.buf.endswith(m[:n]):
+                    keep = max(keep, n)
+        if keep < len(self.buf):
+            self._body_text(self.buf[:len(self.buf) - keep], out)
+            self.buf = self.buf[len(self.buf) - keep:]
+        return False
+
+    def feed(self, text: str) -> str:
+        if self.done:
+            return ""
+        self.buf += text
+        out = []
+        while self.buf and not self.done:
+            if self.mode == "boundary":
+                if not self._step_boundary(out):
+                    break
+            elif self.mode == "tool":
+                if not self._step_tool(out):
+                    break
+            elif self.mode == "body":
+                if not self._step_body(out):
+                    break
+            else:
+                break
+        return "".join(out)
+
+    def finish(self) -> str:
+        out = []
+        if self.done:
+            self.buf = ""
+            return ""
+        while self.buf and not self.done:
+            if self.mode == "boundary":
+                if not self._step_boundary(out):
+                    break
+            elif self.mode == "tool":
+                if not self._step_tool(out):
+                    break
+            elif self.mode == "body":
+                if not self._step_body(out):
+                    break
+            else:
+                break
+        if self.mode == "boundary" and self.buf and not self.done:
+            text = self.buf
+            self.buf = ""
+            for c in self.CONTROLS:
+                text = text.replace(c, "")
+            if text:
+                self._begin_channel("content", "user", out)
+                self._body_text(text, out)
+        elif self.mode == "body" and self.buf and not self.done:
+            self._body_text(self.buf, out)
+            self.buf = ""
+        elif self.mode == "tool" and self.buf and not self.done:
+            self.tool_body += self.buf
+            self.buf = ""
+        self._end_block(out)
+        self.mode, self.done = "done", True
+        return "".join(out)
+
+
 class OutputParser:
     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
     until it is complete, so clients never see `<tool_` or `</thi`."""
@@ -1863,7 +2425,7 @@ class OutputParser:
                  dsml: bool = False, strict_tools: bool = False, single_tool: bool = False, minimax: bool = False,
                  token_only_end: bool = False, inkling: bool = False, ernie: bool = False,
                  inkling_note: bool = False, quoted_think_end: bool = False, reject_tool_protocol: bool = False,
-                 call_marks: bool = False):
+                 call_marks: bool = False, glimmer: bool = False):
         self.state = "reasoning" if thinking else "content"
         # call_marks (Qwen4): a call opens and closes only at the marks the server writes for the model's call tokens
         # (CALL_MARK) - a <tool_call> written as text, prose about tool calling, stays text
@@ -1883,13 +2445,14 @@ class OutputParser:
         # DeepSeek-V4.1's tool calls, read as GLM's (DsmlRewriter); MiniMax-M3.1's the same way (MinimaxRewriter):
         # both send JSON values, so the parser takes them without the tools' schemas
         self.dsml = DsmlRewriter() if dsml else MinimaxRewriter(tools) if minimax else \
-            InklingRewriter(thinking, note=inkling_note) if inkling else ErnieRewriter(tools) if ernie else None
+            InklingRewriter(thinking, note=inkling_note) if inkling else ErnieRewriter(tools) if ernie else \
+            GlimmerRewriter(tools, thinking) if glimmer else None
         # (Inkling 2: its typed segments, InklingRewriter - with its note segment when the template has one;
         #  ERNIE-5.5: its think tags and invoke blocks, ErnieRewriter)
         self.buf = ""
         self._call_resume = 0        # where the CALL_END search in call state resumes (see _feed)
         self.lead = False
-        self.schemas = {} if dsml or minimax or inkling or ernie else {t.get("name"): t for t in tools or []}
+        self.schemas = {} if dsml or minimax or inkling or ernie or glimmer else {t.get("name"): t for t in tools or []}
         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
         # soon as the name is known, then "tool_args" pieces of its JSON arguments (string parameters character by
         # character; other types whole, once complete) - before the final "tool_call".  Without it, a client sees

@@ -200,7 +200,7 @@ from serve.frontend import (CALL_END, CALL_START, THINK_END, MINIMAX_NS, ChatTem
                             EFFORT_WORDS, QWEN_EFFORT, anthropic_to_messages, check_messages,
                             deepseek_effort_kwargs, deepseek_images,
                             effort_kwargs,
-                            effort_level, effort_name, literal_tags, media_of, openai_to_messages,
+                            effort_level, effort_name, glimmer_wire_name, literal_tags, media_of, openai_to_messages,
                             INK_CALL, INK_END, INK_EOS, INK_MODEL, INK_OTHER_TEXT, INK_TEXT)
 from serve.mcp import McpCancelled, hub_from_config  # noqa: E402
 from serve.responses import (ResponseStore, input_items, input_page, normalize_request,  # noqa: E402
@@ -3920,7 +3920,7 @@ def engine_args(cfg: dict) -> list[str]:
     config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32")."""
     args = list(cfg["args"])
     # (saguaro-ik2 deals its layers itself, --gpus, and so does saguaro-ling: both stop at a flag they do not know)
-    if len(gpu_list(cfg)) > 1 and "--layer-split" not in args and maya_quants.family_of(cfg) not in ("ik2", "ling"):
+    if len(gpu_list(cfg)) > 1 and "--layer-split" not in args and maya_quants.family_of(cfg) not in ("ik2", "ling", "glimmer"):
         args += ["--layer-split", str(cfg.get("layer_split") or "auto")]
     return args
 
@@ -4675,6 +4675,9 @@ class Service:
                             # ERNIE-5.5-Flash with <|ernie:im_end|> (and would start the next turn with <|ernie:im_start|>)
                             (_special_ids("<|ernie:im_end|>") + _special_ids("<|ernie:im_start|>") + _special_ids("<|ERNIE_MASK|>")
                              if getattr(template, "ernie", False) else []) +
+                            # Muse Glimmer 1.5 with <|eot|> / <|end_of_text|>
+                            (_special_ids("<|eot|>") + _special_ids("<|end_of_text|>")
+                             if getattr(template, "glimmer", False) else []) +
                             # Ling-3.2-air with <|role_end|>: its engine stops on that token but sends it (the wire
                             # every engine speaks), so the server ends the answer here - the marker's text is not it
                             _special_ids("<|role_end|>") +
@@ -6671,6 +6674,14 @@ class Service:
             elif getattr(self.template, "inkling", False):
                 # Inkling 2: a call is a model message of its own, <|message_model|>NAME<|content_invoke_tool_json|>{..}
                 prefill = "<|message_model|>" + (force + "<|content_invoke_tool_json|>" if force else "")
+            elif getattr(self.template, "glimmer", False):
+                # Muse Glimmer 1.5: a tool call is a recipient message to the tool's wire name; a required named call
+                # also opens its ATEM invocation
+                if force:
+                    wn = glimmer_wire_name(force)
+                    prefill = " to=%s<|message|><atem:function_calls>\n<atem:invoke name=\"%s\">\n" % (wn, wn)
+                else:
+                    prefill = " to="
             else:
                 prefill = CALL_START + (force if glm_calls else "\n" + (f"<function={force}>\n" if force else ""))
         if not prefill and not tools and getattr(self.template, "inkling", False) and \
@@ -6908,7 +6919,8 @@ class Service:
                                       "are never truncated")
             max_new = max(1, room)          # --fit-max-tokens: a shorter completion beats a 400
         # (Inkling 2's hidden thinking: the answer starts in the reasoning, as with thinking on - run() hides it)
-        thinking = kwargs.get("enable_thinking", True) is not False or given.get("_prefill") == IK2_HIDDEN_THINK
+        thinking = (kwargs.get("enable_thinking", True) is not False or given.get("_prefill") == IK2_HIDDEN_THINK
+                    or getattr(self.template, "glimmer", False))
         if thinking and self.think_end_id is not None:
             # (the engine ends at its EOS token: a marker the model quotes inside its thinking would end the turn
             # there - run() goes on from the quote with THINK_NOTE, if the template opens the next thinking)
@@ -7607,6 +7619,7 @@ class Service:
                                 minimax=getattr(self.template, "minimax", False),
                                 inkling=getattr(self.template, "inkling", False),
                                 ernie=getattr(self.template, "ernie", False),
+                                glimmer=getattr(self.template, "glimmer", False),
                                 strict_tools=responses, single_tool=single_tool, inkling_note=note,
                                 reject_tool_protocol=reject_tool_protocol,
                                 call_marks=marks and bool(getattr(self, "call_marks", None)))
@@ -9619,7 +9632,7 @@ def make_handler(svc: Service):
             self._rank_header(oreq)                             # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             self._client_meta(oreq)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(oreq)
-            messages, tools, kw = openai_to_messages(oreq, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
+            messages, tools, kw = openai_to_messages(oreq, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False), glimmer=getattr(svc.template, "glimmer", False))
             max_new = int(oreq.get("max_tokens") or 0)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, guard=svc._loop_guard_on(oreq))
             if kw.get("_prefill"):
@@ -10798,7 +10811,7 @@ def make_handler(svc: Service):
         def _response_work(self, req, sampling, history, validation, owner, cancel, response_id=None, persist=True):
             sampling = dict(sampling)
             # Shared thinking defaults must be resolved by the same normalizer as request values.
-            messages, tools, kw = openai_to_messages(sampling, inkling=getattr(svc.template, "inkling", False))
+            messages, tools, kw = openai_to_messages(sampling, inkling=getattr(svc.template, "inkling", False), glimmer=getattr(svc.template, "glimmer", False))
             max_new = int(sampling.get("max_completion_tokens") or sampling.get("max_tokens") or 0)
             events = None
             svc.embeddings.path = None
@@ -10840,7 +10853,7 @@ def make_handler(svc: Service):
             self._rank_header(req)                               # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             self._client_meta(req)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(req)                             # a bad sampling field or logit_bias: a 400, now
-            messages, tools, kw = openai_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
+            messages, tools, kw = openai_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False), glimmer=getattr(svc.template, "glimmer", False))
             max_req = max_new = int(req.get("max_completion_tokens") or req.get("max_tokens") or 0)   # 0/-1: the rest
             use_mcp = req.get("strata_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
             own = {t.get("name") for t in tools or []}
@@ -10963,7 +10976,7 @@ def make_handler(svc: Service):
             self._rank_header(req)                               # (P5 item 4: the X-Saguaro-Rank header + the key's ceiling)
             self._client_meta(req)                              # (PLAN-conv-titles: the client's identity fields)
             svc.check_request(req)                             # a bad sampling field: a 400, now
-            messages, tools, kw = anthropic_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False))
+            messages, tools, kw = anthropic_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), inkling=getattr(svc.template, "inkling", False), glimmer=getattr(svc.template, "glimmer", False))
             max_new = int(req.get("max_tokens") or 0)                  # 0/-1: the rest of the context
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, guard=svc._loop_guard_on(req))
             if kw.get("_prefill"):                             # a required tool call starts the answer
@@ -12639,7 +12652,7 @@ def main() -> int:
                       if isinstance(vgpu_in, int) and not isinstance(vgpu_in, bool) else ""), flush=True)
                 vision = Vision(vcfg, log=vlog, env=venv)
             print("loading the model (the first start takes a minute or two) ...", flush=True)
-            if len(gpu_list(cfg)) > 1 and models.family(cfg) not in ("ik2", "ling"):
+            if len(gpu_list(cfg)) > 1 and models.family(cfg) not in ("ik2", "ling", "glimmer"):
                 print(f"[saguaro] layer split across GPUs {gpu_list(cfg)} ({cfg.get('layer_split') or 'auto'})", flush=True)
             t0 = time.time()
             engine = StrataEngine(cfg["exe"], engine_args(cfg) + loan_args, cwd=cfg.get("cwd"), log=cfg.get("log"), env=engine_env)
