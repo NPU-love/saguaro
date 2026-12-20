@@ -1,7 +1,15 @@
 name: sm75-cuda-build
 
-# Manual first: prove that a hosted CUDA container can compile the engine without a GPU.
+# The feature-branch push trigger works before this workflow reaches the default branch.
+# Manual dispatch also remains available after it is merged.
 on:
+  push:
+    branches: [muse-glimmer]
+    paths:
+      - .github/workflows/sm75.yml
+      - tools/build.py
+      - engines/qfn/**
+      - third_party/**
   workflow_dispatch:
 
 permissions:
